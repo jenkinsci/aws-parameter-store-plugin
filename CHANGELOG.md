@@ -1,4 +1,4 @@
-## Unreleased
+## 2.0.0 (unreleased)
 
   * Require Jenkins 2.568.3 and Java 21
   * Migrate to AWS SDK for Java 2.x

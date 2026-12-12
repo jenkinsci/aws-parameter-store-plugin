@@ -33,7 +33,7 @@
   </parent>
 
   <artifactId>aws-parameter-store</artifactId>
-  <version>1.2.3-SNAPSHOT</version>
+  <version>2.0.0-SNAPSHOT</version>
   <packaging>hpi</packaging>
 
   <name>AWS Parameter Store Build Wrapper</name>
@@ -80,6 +80,8 @@
     <!-- https://www.jenkins.io/doc/developer/plugin-development/choosing-jenkins-baseline/ -->
     <jenkins.baseline>2.568</jenkins.baseline>
     <jenkins.version>${jenkins.baseline}.3</jenkins.version>
+    <!-- Jenkins warns administrators who upgrade from an earlier version -->
+    <hpi.compatibleSinceVersion>2.0.0</hpi.compatibleSinceVersion>
     <maven.compiler.release>21</maven.compiler.release>
     <!-- Commons Lang 2 was removed from Jenkins core in 2.579 -->
     <ban-commons-lang-2.skip>false</ban-commons-lang-2.skip>
