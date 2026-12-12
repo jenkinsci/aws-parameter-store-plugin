@@ -81,6 +81,7 @@ class AwsParameterStoreBuildWrapperTest {
     {"Parameters":[
       {"Name":"/service/secret","Type":"SecureString","Value":"s3cret-value"},
       {"Name":"/service/key","Type":"SecureString","Value":"first-key-line\\nsecond-key-line"},
+      {"Name":"/service/short","Type":"SecureString","Value":"pa55wd\\n"},
       {"Name":"/service/plain","Type":"String","Value":"plain-value"}
     ]}
     """;
@@ -200,6 +201,7 @@ class AwsParameterStoreBuildWrapperTest {
       echo "secret is ${env.SECRET}"
       echo "plain is ${env.PLAIN}"
       echo "key is ${env.KEY}"
+      echo "short is ${env.SHORT.trim()}."
       node('agent') {
         if(isUnix()) {
           sh 'echo "agent secret is $SECRET"'
@@ -213,6 +215,7 @@ class AwsParameterStoreBuildWrapperTest {
     j.assertLogContains("agent secret is ****", run);
     j.assertLogContains("plain is plain-value", run);
     j.assertLogNotContains("s3cret-value", run);
+    j.assertLogContains("short is ****.", run);
     j.assertLogNotContains("first-key-line", run);
     j.assertLogNotContains("second-key-line", run);
   }

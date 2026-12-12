@@ -74,6 +74,8 @@ class SecretMaskingFilter extends ConsoleLogFilter implements Serializable {
   void setSecrets(Collection<String> secrets) {
     final Set<String> values = new LinkedHashSet<>(secrets);
     for(String secret : secrets) {
+      // often stored with a trailing newline which is removed before use
+      values.add(secret.strip());
       secret.lines().map(String::strip).filter(line -> line.length() >= MINIMUM_LINE_LENGTH).forEach(values::add);
     }
     if(!values.isEmpty()) {
