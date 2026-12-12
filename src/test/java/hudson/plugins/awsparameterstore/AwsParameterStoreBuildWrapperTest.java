@@ -29,9 +29,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 
+import hudson.EnvVars;
+import hudson.Launcher;
+import hudson.model.AbstractBuild;
+import hudson.model.BuildListener;
+import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
+import hudson.model.ParametersDefinitionProperty;
+import hudson.model.StringParameterDefinition;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -40,9 +48,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
+import org.jenkinsci.plugins.workflow.job.WorkflowRun;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.TestBuilder;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 /**
@@ -54,13 +65,26 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 @WithJenkins
 class AwsParameterStoreBuildWrapperTest {
 
-  private static final String ENDPOINT_PROPERTY = "aws.endpointUrlSsm";
+  private static final String SECRET_PARAMETERS = """
+    {"Parameters":[
+      {"Name":"/service/secret","Type":"SecureString","Value":"s3cret-value"},
+      {"Name":"/service/key","Type":"SecureString","Value":"first-key-line\\nsecond-key-line"},
+      {"Name":"/service/plain","Type":"String","Value":"plain-value"}
+    ]}
+    """;
 
   private JenkinsRule j;
+  private SsmStub ssm;
 
   @BeforeEach
-  void setUp(JenkinsRule rule) {
+  void setUp(JenkinsRule rule) throws IOException {
     j = rule;
+    ssm = new SsmStub();
+  }
+
+  @AfterEach
+  void tearDown() {
+    ssm.close();
   }
 
   @Test
@@ -131,46 +155,133 @@ class AwsParameterStoreBuildWrapperTest {
    */
   @Test
   void testPipeline() throws Exception {
-    List<String> requests = new CopyOnWriteArrayList<>();
-    HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-    server.createContext("/", exchange -> {
-      requests.add(exchange.getRequestHeaders().getFirst("X-Amz-Target") + " " +
-                   exchange.getRequestHeaders().getFirst("Authorization") + " " +
-                   new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-      byte[] body = "{\"Parameters\":[{\"Name\":\"/service/app/name1\",\"Value\":\"value1\"}]}".getBytes(StandardCharsets.UTF_8);
-      exchange.getResponseHeaders().add("Content-Type", "application/x-amz-json-1.1");
-      exchange.sendResponseHeaders(200, body.length);
-      exchange.getResponseBody().write(body);
-      exchange.close();
-    });
-    server.start();
-    System.setProperty(ENDPOINT_PROPERTY, "http://127.0.0.1:" + server.getAddress().getPort());
-    try {
-      WorkflowJob job = j.createProject(WorkflowJob.class);
-      job.setDefinition(new CpsFlowDefinition("""
-        node {
-          withEnv(['AWS_ACCESS_KEY_ID=test-key', 'AWS_SECRET_ACCESS_KEY=test-secret']) {
-            withAWSParameterStore(credentialsId: '', naming: 'relative', path: '/service', recursive: true, regionName: 'eu-west-1') {
-              stage('Test') {
-                echo "APP_NAME1 is ${env.APP_NAME1}"
-              }
-            }
-          }
-        }
-        """, true));
+    ssm.respond(200, "{\"Parameters\":[{\"Name\":\"/service/app/name1\",\"Type\":\"String\",\"Value\":\"value1\"}]}");
 
-      j.assertLogContains("APP_NAME1 is value1", j.buildAndAssertSuccess(job));
-    } finally {
-      System.clearProperty(ENDPOINT_PROPERTY);
-      server.stop(0);
-    }
+    j.assertLogContains("APP_NAME1 is value1", j.buildAndAssertSuccess(pipeline("""
+      stage('Test') {
+        echo "APP_NAME1 is ${env.APP_NAME1}"
+      }
+      """)));
 
-    assertEquals(1, requests.size());
-    String request = requests.get(0);
+    assertEquals(1, ssm.requests.size());
+    String request = ssm.requests.get(0);
     assertTrue(request.startsWith("AmazonSSM.GetParametersByPath "), request);
     assertTrue(request.contains("Credential=test-key/"), request);
     assertTrue(request.contains("/eu-west-1/ssm/"), request);
     assertTrue(request.contains("\"Recursive\":true"), request);
     assertTrue(request.contains("\"WithDecryption\":true"), request);
+  }
+
+  /**
+   * Test that only SecureString values are masked in a pipeline, including on an agent.
+   */
+  @Test
+  void testPipelineMasksSecureStrings() throws Exception {
+    j.createSlave("agent", "agent", null);
+    ssm.respond(200, SECRET_PARAMETERS);
+
+    WorkflowRun run = j.buildAndAssertSuccess(pipeline("""
+      echo "secret is ${env.SECRET}"
+      echo "plain is ${env.PLAIN}"
+      echo "key is ${env.KEY}"
+      node('agent') {
+        if(isUnix()) {
+          sh 'echo "agent secret is $SECRET"'
+        } else {
+          bat 'echo agent secret is %SECRET%'
+        }
+      }
+      """));
+
+    j.assertLogContains("secret is ****", run);
+    j.assertLogContains("agent secret is ****", run);
+    j.assertLogContains("plain is plain-value", run);
+    j.assertLogNotContains("s3cret-value", run);
+    j.assertLogNotContains("first-key-line", run);
+    j.assertLogNotContains("second-key-line", run);
+  }
+
+  /**
+   * Test that SecureString values are masked in a freestyle build, which decorates the log before fetching them.
+   */
+  @Test
+  void testFreestyleMasksSecureStrings() throws Exception {
+    ssm.respond(200, SECRET_PARAMETERS);
+    FreeStyleProject project = j.createFreeStyleProject();
+    project.addProperty(new ParametersDefinitionProperty(
+      new StringParameterDefinition("AWS_ACCESS_KEY_ID", "test-key"),
+      new StringParameterDefinition("AWS_SECRET_ACCESS_KEY", "test-secret")));
+    AwsParameterStoreBuildWrapper wrapper = new AwsParameterStoreBuildWrapper();
+    wrapper.setPath("/service");
+    wrapper.setNaming("relative");
+    project.getBuildWrappersList().add(wrapper);
+    project.getBuildersList().add(new TestBuilder() {
+      @Override
+      public boolean perform(AbstractBuild<?, ?> build, Launcher launcher, BuildListener listener) throws IOException, InterruptedException {
+        EnvVars env = build.getEnvironment(listener);
+        listener.getLogger().println("secret is " + env.get("SECRET"));
+        listener.getLogger().println("plain is " + env.get("PLAIN"));
+        return true;
+      }
+    });
+
+    FreeStyleBuild build = j.buildAndAssertSuccess(project);
+
+    j.assertLogContains("secret is ****", build);
+    j.assertLogContains("plain is plain-value", build);
+    j.assertLogNotContains("s3cret-value", build);
+  }
+
+  private WorkflowJob pipeline(String body) throws Exception {
+    WorkflowJob job = j.createProject(WorkflowJob.class);
+    job.setDefinition(new CpsFlowDefinition("""
+      node {
+        withEnv(['AWS_ACCESS_KEY_ID=test-key', 'AWS_SECRET_ACCESS_KEY=test-secret']) {
+          withAWSParameterStore(credentialsId: '', naming: 'relative', path: '/service', recursive: true, regionName: 'eu-west-1') {
+      """ + body + """
+          }
+        }
+      }
+      """, true));
+    return job;
+  }
+
+  /**
+   * Stub AWS Systems Manager endpoint, which the real AWS client is configured to use.
+   */
+  private static class SsmStub implements AutoCloseable {
+    private static final String ENDPOINT_PROPERTY = "aws.endpointUrlSsm";
+
+    private final List<String> requests = new CopyOnWriteArrayList<>();
+    private final HttpServer server;
+    private volatile int status;
+    private volatile String response;
+
+    SsmStub() throws IOException {
+      server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+      server.createContext("/", exchange -> {
+        requests.add(exchange.getRequestHeaders().getFirst("X-Amz-Target") + " " +
+                     exchange.getRequestHeaders().getFirst("Authorization") + " " +
+                     new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        byte[] body = response.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "application/x-amz-json-1.1");
+        exchange.sendResponseHeaders(status, body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
+      });
+      server.start();
+      System.setProperty(ENDPOINT_PROPERTY, "http://127.0.0.1:" + server.getAddress().getPort());
+    }
+
+    void respond(int status, String response) {
+      this.status = status;
+      this.response = response;
+    }
+
+    @Override
+    public void close() {
+      System.clearProperty(ENDPOINT_PROPERTY);
+      server.stop(0);
+    }
   }
 }

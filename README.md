@@ -17,7 +17,7 @@ If **naming** is not set it defaults to **basename** when there is a **path** an
 Parameter types are handled as follow:
 
   * **String** parameter values are unchanged
-  * **SecureString** parameter values are decrypted
+  * **SecureString** parameter values are decrypted, and masked in the build log (except values shorter than three characters)
   * **StringList** parameter values are set as comma-separated values
 
 ## Configuration

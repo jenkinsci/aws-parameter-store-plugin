@@ -25,11 +25,14 @@ package hudson.plugins.awsparameterstore;
 
 import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsHelper;
 
+import edu.umd.cs.findbugs.annotations.NonNull;
+
 import hudson.EnvVars;
 import hudson.Extension;
 import hudson.FilePath;
 import hudson.Launcher;
 import hudson.Util;
+import hudson.console.ConsoleLogFilter;
 import hudson.model.AbstractProject;
 import hudson.model.Run;
 import hudson.model.TaskListener;
@@ -40,6 +43,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import jenkins.model.Jenkins;
 import jenkins.tasks.SimpleBuildWrapper;
@@ -65,6 +70,9 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
   private Boolean recursive;
   private String naming;
   private String namePrefixes;
+
+  /** Log filters by build, because concurrent builds of a freestyle job share this object. */
+  private transient Map<Run<?, ?>, SecretMaskingFilter> filters;
 
   /**
    * Creates a new {@link AwsParameterStoreBuildWrapper}.
@@ -205,7 +213,26 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
   @Override
   public void setUp(Context context, Run<?, ?> run, FilePath workspace, Launcher launcher, TaskListener listener, EnvVars initialEnvironment) throws IOException, InterruptedException {
     AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, regionName);
-    awsParameterStoreService.buildEnvVars(context, initialEnvironment, path, recursive, naming, namePrefixes);
+    try {
+      awsParameterStoreService.buildEnvVars(context, initialEnvironment, path, recursive, naming, namePrefixes);
+    } finally {
+      getFilter(run).setSecrets(awsParameterStoreService.getSecrets());
+    }
+  }
+
+  /**
+   * Masks <code>SecureString</code> values. Called before {@link #setUp} in a freestyle build and after it in a pipeline.
+   */
+  @Override
+  public ConsoleLogFilter createLoggerDecorator(@NonNull Run<?, ?> build) {
+    return getFilter(build);
+  }
+
+  private synchronized SecretMaskingFilter getFilter(Run<?, ?> run) {
+    if(filters == null) {
+      filters = new WeakHashMap<>();
+    }
+    return filters.computeIfAbsent(run, r -> new SecretMaskingFilter(r.getCharset().name()));
   }
 
   /**

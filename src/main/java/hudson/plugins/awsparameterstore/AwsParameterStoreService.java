@@ -31,6 +31,7 @@ import hudson.util.Secret;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.logging.Level;
@@ -55,6 +56,7 @@ import software.amazon.awssdk.services.ssm.model.GetParametersByPathResponse;
 import software.amazon.awssdk.services.ssm.model.Parameter;
 import software.amazon.awssdk.services.ssm.model.ParameterMetadata;
 import software.amazon.awssdk.services.ssm.model.ParameterStringFilter;
+import software.amazon.awssdk.services.ssm.model.ParameterType;
 
 /**
  * AWS Parameter Store client.
@@ -76,6 +78,8 @@ public class AwsParameterStoreService {
 
   private final String credentialsId;
   private final String regionName;
+
+  private final List<String> secrets = new ArrayList<>();
 
   /**
    * Creates a new {@link AwsParameterStoreService}.
@@ -207,7 +211,7 @@ public class AwsParameterStoreService {
     for(String name : names) {
       try {
         final GetParameterRequest getParameterRequest = GetParameterRequest.builder().name(name).withDecryption(true).build();
-        context.env(toEnvironmentVariable(name, null, naming), client.getParameter(getParameterRequest).parameter().value());
+        addParameter(context, toEnvironmentVariable(name, null, naming), client.getParameter(getParameterRequest).parameter());
       } catch(Exception e) {
         LOGGER.log(Level.WARNING, "Cannot fetch parameter: \"" + name + "\"", e);
       }
@@ -233,7 +237,7 @@ public class AwsParameterStoreService {
       for(GetParametersByPathResponse page : client.getParametersByPathPaginator(getParametersByPathRequest)) {
         for(Parameter parameter : page.parameters()) {
           try {
-            context.env(toEnvironmentVariable(parameter.name(), path, naming), parameter.value());
+            addParameter(context, toEnvironmentVariable(parameter.name(), path, naming), parameter);
           } catch(Exception e) {
             LOGGER.log(Level.WARNING, "Cannot add parameter to environment: " + e.getMessage(), e);
           }
@@ -242,6 +246,22 @@ public class AwsParameterStoreService {
     } catch(Exception e) {
       LOGGER.log(Level.WARNING, "Cannot fetch parameters by path: " + e.getMessage(), e);
     }
+  }
+
+  private void addParameter(SimpleBuildWrapper.Context context, String environmentVariable, Parameter parameter) {
+    if(parameter.type() == ParameterType.SECURE_STRING && parameter.value() != null) {
+      secrets.add(parameter.value());
+    }
+    context.env(environmentVariable, parameter.value());
+  }
+
+  /**
+   * Gets the decrypted values of the <code>SecureString</code> parameters which have been fetched.
+   *
+   * @return values which must not appear in the build log
+   */
+  List<String> getSecrets() {
+    return Collections.unmodifiableList(secrets);
   }
 
   /**
