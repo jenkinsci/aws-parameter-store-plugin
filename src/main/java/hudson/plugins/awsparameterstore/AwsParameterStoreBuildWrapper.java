@@ -23,19 +23,26 @@
   */
 package hudson.plugins.awsparameterstore;
 
-import com.amazonaws.regions.Region;
-import com.amazonaws.regions.RegionUtils;
+import com.cloudbees.jenkins.plugins.awscredentials.AmazonWebServicesCredentials;
+import com.cloudbees.plugins.credentials.CredentialsMatchers;
+import com.cloudbees.plugins.credentials.CredentialsProvider;
+import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
 
-import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsHelper;
+import edu.umd.cs.findbugs.annotations.NonNull;
 
 import hudson.EnvVars;
 import hudson.Extension;
 import hudson.FilePath;
 import hudson.Launcher;
 import hudson.Util;
+import hudson.console.ConsoleLogFilter;
 import hudson.model.AbstractProject;
+import hudson.model.Item;
+import hudson.model.Queue;
 import hudson.model.Run;
 import hudson.model.TaskListener;
+import hudson.model.queue.Tasks;
+import hudson.security.ACL;
 import hudson.tasks.BuildWrapperDescriptor;
 import hudson.util.ListBoxModel;
 
@@ -43,18 +50,20 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.logging.Level;
-import java.util.logging.Logger;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import jenkins.model.Jenkins;
 import jenkins.tasks.SimpleBuildWrapper;
 
-import org.apache.commons.lang.StringUtils;
-
+import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
 import org.kohsuke.stapler.DataBoundSetter;
+import org.kohsuke.stapler.QueryParameter;
 
 import org.jenkinsci.Symbol;
+
+import software.amazon.awssdk.regions.Region;
 
 /**
  * A Jenkins {@link hudson.tasks.BuildWrapper} for AWS Parameter Store.
@@ -64,16 +73,16 @@ import org.jenkinsci.Symbol;
  */
 public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
 
-  private static final Logger LOGGER = Logger.getLogger(AwsParameterStoreBuildWrapper.class.getName());
-
   private String credentialsId;
   private String regionName;
   private String path;
   private Boolean recursive;
   private String naming;
   private String namePrefixes;
+  private boolean failOnError;
 
-  private transient AwsParameterStoreService parameterStoreService;
+  /** Log filters by build, because concurrent builds of a freestyle job share this object. */
+  private transient Map<Run<?, ?>, SecretMaskingFilter> filters;
 
   /**
    * Creates a new {@link AwsParameterStoreBuildWrapper}.
@@ -118,7 +127,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
    */
   @DataBoundSetter
   public void setCredentialsId(String credentialsId) {
-    this.credentialsId = StringUtils.stripToNull(credentialsId);
+    this.credentialsId = Util.fixEmptyAndTrim(credentialsId);
   }
 
   /**
@@ -154,7 +163,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
    */
   @DataBoundSetter
   public void setPath(String path) {
-    this.path = StringUtils.stripToNull(path);
+    this.path = Util.fixEmptyAndTrim(path);
   }
 
   /**
@@ -208,13 +217,50 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
    */
   @DataBoundSetter
   public void setNamePrefixes(String namePrefixes) {
-    this.namePrefixes = StringUtils.stripToNull(namePrefixes);
+    this.namePrefixes = Util.fixEmptyAndTrim(namePrefixes);
+  }
+
+  /**
+   * Gets fail on error flag.
+   * @return whether a problem fetching parameters fails the build
+   */
+  public boolean isFailOnError() {
+    return failOnError;
+  }
+
+  /**
+   * Sets the fail on error flag.
+   *
+   * @param failOnError  whether a problem fetching parameters fails the build
+   */
+  @DataBoundSetter
+  public void setFailOnError(boolean failOnError) {
+    this.failOnError = failOnError;
   }
 
   @Override
   public void setUp(Context context, Run<?, ?> run, FilePath workspace, Launcher launcher, TaskListener listener, EnvVars initialEnvironment) throws IOException, InterruptedException {
-    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, regionName);
-    awsParameterStoreService.buildEnvVars(context, initialEnvironment, path, recursive, naming, namePrefixes);
+    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, regionName, run, listener, failOnError);
+    try {
+      awsParameterStoreService.buildEnvVars(context, initialEnvironment, path, recursive, naming, namePrefixes);
+    } finally {
+      getFilter(run).setSecrets(awsParameterStoreService.getSecrets());
+    }
+  }
+
+  /**
+   * Masks <code>SecureString</code> values. Called before {@link #setUp} in a freestyle build and after it in a pipeline.
+   */
+  @Override
+  public ConsoleLogFilter createLoggerDecorator(@NonNull Run<?, ?> build) {
+    return getFilter(build);
+  }
+
+  private synchronized SecretMaskingFilter getFilter(Run<?, ?> run) {
+    if(filters == null) {
+      filters = new WeakHashMap<>();
+    }
+    return filters.computeIfAbsent(run, r -> new SecretMaskingFilter(r.getCharset().name()));
   }
 
   /**
@@ -231,11 +277,27 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
     }
 
     /**
-     * Returns a list of AWS credentials identifiers.
+     * Returns a list of the AWS credentials identifiers which are available to a job.
+     * @param item           the job, or <code>null</code> if there is none
+     * @param credentialsId  the current value
      * @return {@link ListBoxModel} populated with AWS credential identifiers
      */
-    public ListBoxModel doFillCredentialsIdItems() {
-      return AWSCredentialsHelper.doFillCredentialsIdItems(Jenkins.getActiveInstance());
+    public ListBoxModel doFillCredentialsIdItems(@AncestorInPath Item item, @QueryParameter String credentialsId) {
+      final StandardListBoxModel result = new StandardListBoxModel();
+      if(item == null
+          ? !Jenkins.get().hasPermission(Jenkins.ADMINISTER)
+          : !item.hasPermission(Item.EXTENDED_READ) && !item.hasPermission(CredentialsProvider.USE_ITEM)) {
+        return result.includeCurrentValue(credentialsId);
+      }
+      return result.
+               includeEmptyValue().
+               includeMatchingAs(
+                 item instanceof Queue.Task ? Tasks.getAuthenticationOf2((Queue.Task)item) : ACL.SYSTEM2,
+                 item,
+                 AmazonWebServicesCredentials.class,
+                 Collections.emptyList(),
+                 CredentialsMatchers.always()).
+               includeCurrentValue(credentialsId);
     }
 
     /**
@@ -244,13 +306,15 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
      */
     public ListBoxModel doFillRegionNameItems() {
       final ListBoxModel options = new ListBoxModel();
-      final List<String> regionNames = new ArrayList<String>();
-      final List<Region> regions = RegionUtils.getRegions();
-      for(Region region : regions) {
-        regionNames.add(region.getName());
+      final List<String> regionNames = new ArrayList<>();
+      for(Region region : Region.regions()) {
+        // skip pseudo regions such as "aws-global", which have no SSM endpoint
+        if(!region.isGlobalRegion()) {
+          regionNames.add(region.id());
+        }
       }
       Collections.sort(regionNames);
-      options.add("- select -", null);
+      options.add("- select -", "");
       for(String regionName : regionNames) {
         options.add(regionName);
       }
@@ -263,7 +327,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
      */
     public ListBoxModel doFillNamingItems() {
       final ListBoxModel options = new ListBoxModel();
-      options.add("- select -", null);
+      options.add("- select -", "");
       options.add(AwsParameterStoreService.NAMING_BASENAME);
       options.add(AwsParameterStoreService.NAMING_RELATIVE);
       options.add(AwsParameterStoreService.NAMING_ABSOLUTE);
@@ -271,7 +335,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
     }
 
     @Override
-    public boolean isApplicable(AbstractProject item) {
+    public boolean isApplicable(AbstractProject<?, ?> item) {
       return true;
     }
   }

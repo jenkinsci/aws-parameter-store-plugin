@@ -12,10 +12,12 @@ This plugin is compatible with [AWS Parameter Store Hierarchies](https://docs.aw
   * **relative** - anything after the **path** is the variable name (e.g. with path `/service`, parameter `/service/app/param` becomes `APP_PARAM`)
   * **absolute** - the full path with parameter name is the variable name (e.g. with path `/service`, parameter `/service/app/param` becomes `SERVICE_APP_PARAM`)
 
+If **naming** is not set it defaults to **basename** when there is a **path** and to **absolute** when there is not. **relative** needs a **path**; without one it is the same as **absolute**.
+
 Parameter types are handled as follow:
 
   * **String** parameter values are unchanged
-  * **SecureString** parameter values are decrypted
+  * **SecureString** parameter values are decrypted, and masked in the build log (except values shorter than three characters)
   * **StringList** parameter values are set as comma-separated values
 
 ## Configuration
@@ -32,6 +34,7 @@ This has the following fields:
   * **Recursive** - whether to retrieve all parameters within a hierarchy
   * **Naming** - whether the environment variable should be **basename**, **relative** or **absolute**
   * **Name Prefixes** - Filter parameters by comma separated name prefixes
+  * **Fail On Error** - whether to fail the build if any parameter cannot be fetched, or none are found (by default a warning is written to the build log)
 
 ## Pipelines
 

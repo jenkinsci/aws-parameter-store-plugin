@@ -23,91 +23,59 @@
   */
 package hudson.plugins.awsparameterstore;
 
-import com.amazonaws.auth.AWSCredentialsProvider;
-import com.amazonaws.services.simplesystemsmanagement.AWSSimpleSystemsManagement;
-import com.amazonaws.services.simplesystemsmanagement.AWSSimpleSystemsManagementClient;
-import com.amazonaws.services.simplesystemsmanagement.model.AWSSimpleSystemsManagementException;
-import com.amazonaws.services.simplesystemsmanagement.model.DescribeParametersRequest;
-import com.amazonaws.services.simplesystemsmanagement.model.DescribeParametersResult;
-import com.amazonaws.services.simplesystemsmanagement.model.GetParameterRequest;
-import com.amazonaws.services.simplesystemsmanagement.model.GetParameterResult;
-import com.amazonaws.services.simplesystemsmanagement.model.GetParametersByPathRequest;
-import com.amazonaws.services.simplesystemsmanagement.model.GetParametersByPathResult;
-import com.amazonaws.services.simplesystemsmanagement.model.ParameterMetadata;
-
-import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsHelper;
-
-import java.util.Arrays;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.List;
-
-import jenkins.model.Jenkins;
-import jenkins.tasks.SimpleBuildWrapper;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import hudson.EnvVars;
-import hudson.model.Hudson;
+import hudson.model.TaskListener;
 
-import org.apache.commons.lang.StringUtils;
-import org.hamcrest.Matcher;
-import org.junit.After;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
-import org.junit.runners.Parameterized.Parameter;
-import org.junit.runners.Parameterized.Parameters;
-import org.mockito.Mockito;
-import org.mockito.ArgumentMatcher;
-import org.powermock.api.easymock.PowerMock;
-import org.powermock.api.easymock.annotation.Mock;
-import org.powermock.api.mockito.PowerMockito;
-import org.powermock.core.classloader.annotations.PowerMockIgnore;
-import org.powermock.core.classloader.annotations.PrepareForTest;
-import org.powermock.modules.junit4.PowerMockRunner;
-import org.powermock.modules.junit4.PowerMockRunnerDelegate;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import jenkins.tasks.SimpleBuildWrapper;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentials;
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.DescribeParametersRequest;
+import software.amazon.awssdk.services.ssm.model.DescribeParametersResponse;
+import software.amazon.awssdk.services.ssm.model.GetParameterRequest;
+import software.amazon.awssdk.services.ssm.model.GetParameterResponse;
+import software.amazon.awssdk.services.ssm.model.GetParametersByPathRequest;
+import software.amazon.awssdk.services.ssm.model.GetParametersByPathResponse;
+import software.amazon.awssdk.services.ssm.model.Parameter;
+import software.amazon.awssdk.services.ssm.model.ParameterMetadata;
+import software.amazon.awssdk.services.ssm.model.SsmException;
 
 /**
- * Run tests for {@link AwsParameterStoreService}.
+ * Parameterized tests for {@link AwsParameterStoreService}.
  *
  * @author Rik Turnbull
  *
  */
-@RunWith(PowerMockRunner.class)
-@PowerMockRunnerDelegate(value = Parameterized.class)
-@PrepareForTest(value={AwsParameterStoreService.class, Jenkins.class, AWSCredentialsHelper.class},fullyQualifiedNames={"com.amazonaws.services.simplesystemsmanagement.*"})
-public class AwsParameterStoreServiceTest {
+class AwsParameterStoreServiceTest {
 
-  private final static int NAME = 0;
-  private final static int VALUE = 1;
+  private static final int NAME = 0;
+  private static final int VALUE = 1;
 
-  private final static String CREDENTIALS_AWS_ADMIN = "aws-admin";
-  private final static String CREDENTIALS_AWS_NO_DESCRIBE = "aws-no-describe";
-  private final static String CREDENTIALS_AWS_NO_GET = "aws-no-get";
-  private final static String CREDENTIALS_AWS_NO_GETBYPATH = "aws-no-getbypath";
+  private static final String CREDENTIALS_AWS_ADMIN = "aws-admin";
+  private static final String CREDENTIALS_AWS_NO_DESCRIBE = "aws-no-describe";
+  private static final String CREDENTIALS_AWS_NO_GET = "aws-no-get";
+  private static final String CREDENTIALS_AWS_NO_GETBYPATH = "aws-no-getbypath";
 
-  private final static String REGION_NAME = "eu-west-1";
+  private static final String REGION_NAME = "eu-west-1";
 
-  @Parameter(0)
-  public String[][] parameters;
-  @Parameter(1)
-  public String path;
-  @Parameter(2)
-  public Boolean recursive;
-  @Parameter(3)
-  public String naming;
-  @Parameter(4)
-  public String namePrefixes;
-  @Parameter(5)
-  public String[][] expected;
-  @Parameter(6)
-  public String credentialsId;
-
-  @Parameters
-  public static Collection<Object[]> data() {
-    return Arrays.asList(
+  static Stream<Object[]> data() {
+    return Arrays.stream(
       new Object[][] {
         { /* normal */
           new String[][] { { "name1", "value1" }, { "name2", "value2" } },
@@ -217,6 +185,42 @@ public class AwsParameterStoreServiceTest {
           new String[][] { { "PREFIX1_NAME1", "value1" }, { "PREFIX2_NAME2", "value2" } },
           CREDENTIALS_AWS_ADMIN
         },
+        { /* namePrefixes with naming = basename */
+          new String[][] { { "/service/app/name1", "value1" }, { "/service/name2", "value2" }, { "/ignore/name3", "value3" } },
+          null,
+          false,
+          "basename",
+          "/service/app/name1,/service/name2",
+          new String[][] { { "NAME1", "value1" }, { "NAME2", "value2" }, { "NAME3", null } },
+          CREDENTIALS_AWS_ADMIN
+        },
+        { /* namePrefixes with naming = absolute */
+          new String[][] { { "/service/app/name1", "value1" }, { "/service/name2", "value2" }, { "/ignore/name3", "value3" } },
+          null,
+          false,
+          "absolute",
+          "/service/app/name1,/service/name2",
+          new String[][] { { "SERVICE_APP_NAME1", "value1" }, { "SERVICE_NAME2", "value2" }, { "NAME3", null } },
+          CREDENTIALS_AWS_ADMIN
+        },
+        { /* namePrefixes with naming = relative, which needs a path */
+          new String[][] { { "/service/app/name1", "value1" }, { "/service/name2", "value2" }, { "/ignore/name3", "value3" } },
+          null,
+          false,
+          "relative",
+          "/service/app/name1,/service/name2",
+          new String[][] { { "SERVICE_APP_NAME1", "value1" }, { "SERVICE_NAME2", "value2" }, { "NAME3", null } },
+          CREDENTIALS_AWS_ADMIN
+        },
+        { /* namePrefixes with naming = null */
+          new String[][] { { "/service/app/name1", "value1" }, { "/service/name2", "value2" }, { "/ignore/name3", "value3" } },
+          null,
+          false,
+          null,
+          "/service/app/name1,/service/name2",
+          new String[][] { { "SERVICE_APP_NAME1", "value1" }, { "SERVICE_NAME2", "value2" }, { "NAME3", null } },
+          CREDENTIALS_AWS_ADMIN
+        },
         { /* empty values */
           new String[][] { { "name1", "" }, { "name2", null }, { "name3","value3" } },
           null,
@@ -258,173 +262,135 @@ public class AwsParameterStoreServiceTest {
   }
 
   /**
-   * Set up mock classes.
+   * Tests that parameters are added to the environment with the expected names.
    */
-  @Before
-  public void setUp() {
-    mockAWSCredentialsHelper();
-    mockAWSSimpleSystemsManagementClient();
-    mockJenkins();
-  }
-
-  /**
-   * Test that the getters returns values set in the constructor.
-   */
-  @Test
-  public void testConstructor() {
-    new AwsParameterStoreService(credentialsId, REGION_NAME);
-  }
-
-  /**
-   * Tests the <code>describeImages</code> method returns images in a
-   * sorted order.
-   */
-  @Test
-  public void testBuildEnvVars() {
+  @ParameterizedTest
+  @MethodSource("data")
+  void testBuildEnvVars(String[][] parameters, String path, Boolean recursive, String naming, String namePrefixes, String[][] expected, String credentialsId) throws Exception {
     SimpleBuildWrapper.Context context = new SimpleBuildWrapper.Context();
-    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, REGION_NAME);
+    FakeSsmClient client = new FakeSsmClient(parameters, credentialsId);
+    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, REGION_NAME, null, TaskListener.NULL, false) {
+      @Override
+      SsmClient createClient(Map<String,String> env) {
+        return client;
+      }
+    };
+
     awsParameterStoreService.buildEnvVars(context, new EnvVars(), path, recursive, naming, namePrefixes);
-    for(int i = 0; i < expected.length; i++) {
-      Assert.assertEquals(parameters[i][NAME], expected[i][VALUE], context.getEnv().get(expected[i][NAME]));
+
+    for(String[] variable : expected) {
+      assertEquals(variable[VALUE], context.getEnv().get(variable[NAME]), variable[NAME]);
     }
+    assertTrue(client.closed, "client closed");
+  }
+
+  @Test
+  void testBlankEnvironmentCredentialsAreIgnored() {
+    assertNull(AwsParameterStoreService.getEnvironmentCredentialsProvider(Map.of()));
+    assertNull(AwsParameterStoreService.getEnvironmentCredentialsProvider(
+      Map.of("AWS_ACCESS_KEY_ID", "", "AWS_SECRET_ACCESS_KEY", "")));
+    assertNull(AwsParameterStoreService.getEnvironmentCredentialsProvider(
+      Map.of("AWS_ACCESS_KEY_ID", "key", "AWS_SECRET_ACCESS_KEY", " ")));
+  }
+
+  @Test
+  void testEnvironmentCredentials() {
+    AwsCredentials basic = AwsParameterStoreService.getEnvironmentCredentialsProvider(
+      Map.of("AWS_ACCESS_KEY_ID", "key", "AWS_SECRET_ACCESS_KEY", "secret", "AWS_SESSION_TOKEN", "")).resolveCredentials();
+    assertEquals(AwsBasicCredentials.create("key", "secret"), basic);
+
+    AwsCredentials session = AwsParameterStoreService.getEnvironmentCredentialsProvider(
+      Map.of("AWS_ACCESS_KEY_ID", "key", "AWS_SECRET_ACCESS_KEY", "secret", "AWS_SESSION_TOKEN", "token")).resolveCredentials();
+    assertEquals(AwsSessionCredentials.create("key", "secret", "token"), session);
   }
 
   /**
-   * Mocks the credential helper which requires a running Jenkins instance.
+   * In-memory parameter store which returns one parameter per page, so that paging is always exercised.
    */
-  private void mockAWSCredentialsHelper() {
-    PowerMockito.mockStatic(AWSCredentialsHelper.class);
-    PowerMockito.when(AWSCredentialsHelper.getCredentials(Mockito.any(String.class), Mockito.any(hudson.model.ItemGroup.class))).thenReturn(null);
-  }
+  private static class FakeSsmClient implements SsmClient {
+    private final String[][] parameters;
+    private final String credentialsId;
+    private boolean closed;
 
-  /**
-   * Mocks the constructor, describeParameters(), getParameter() and getParametersByPath() methods of the <code>AwsSimpleSystemsManagementClient</code>.
-   */
-  private void mockAWSSimpleSystemsManagementClient() {
-    AWSSimpleSystemsManagementClient awsSimpleSystemsManagementClient = PowerMockito.mock(AWSSimpleSystemsManagementClient.class);
-
-    try {
-      PowerMockito.whenNew(AWSSimpleSystemsManagementClient.class).withAnyArguments().thenReturn(awsSimpleSystemsManagementClient);
-    } catch(Exception e) {
-      Assert.fail("Unexpected exception: " + e.getMessage());
+    FakeSsmClient(String[][] parameters, String credentialsId) {
+      this.parameters = parameters;
+      this.credentialsId = credentialsId;
     }
 
-    if(CREDENTIALS_AWS_NO_DESCRIBE.equals(credentialsId)) {
-      PowerMockito.when(awsSimpleSystemsManagementClient.describeParameters(Mockito.any(DescribeParametersRequest.class))).thenThrow(
-        new AWSSimpleSystemsManagementException("AccessDenied")
-      );
-    } else {
-      PowerMockito.when(awsSimpleSystemsManagementClient.describeParameters(Mockito.any(DescribeParametersRequest.class))).thenReturn(
-       new DescribeParametersResult().withParameters(mockParameterMetadata())
-      );
+    @Override
+    public DescribeParametersResponse describeParameters(DescribeParametersRequest request) {
+      denyIf(CREDENTIALS_AWS_NO_DESCRIBE);
+      List<String[]> matches = new ArrayList<>();
+      for(String[] parameter : parameters) {
+        if(!request.hasParameterFilters() ||
+            request.parameterFilters().get(0).values().stream().anyMatch(parameter[NAME]::startsWith)) {
+          matches.add(parameter);
+        }
+      }
+      int page = page(request.nextToken());
+      return DescribeParametersResponse.builder().
+               parameters(ParameterMetadata.builder().name(matches.get(page)[NAME]).build()).
+               nextToken(nextToken(page, matches)).
+               build();
     }
 
-    if(CREDENTIALS_AWS_NO_GETBYPATH.equals(credentialsId)) {
-      PowerMockito.when(awsSimpleSystemsManagementClient.getParametersByPath(Mockito.any(GetParametersByPathRequest.class))).thenThrow(
-        new AWSSimpleSystemsManagementException("AccessDenied")
-      );
-    } else {
-      PowerMockito.when(awsSimpleSystemsManagementClient.getParametersByPath(Mockito.any(GetParametersByPathRequest.class))).thenReturn(
-        new GetParametersByPathResult().withParameters(mockParameters())
-      );
+    @Override
+    public GetParameterResponse getParameter(GetParameterRequest request) {
+      assertTrue(request.withDecryption(), "withDecryption");
+      if(request.name().equals(parameters[0][NAME])) {
+        denyIf(CREDENTIALS_AWS_NO_GET);
+      }
+      for(String[] parameter : parameters) {
+        if(parameter[NAME].equals(request.name())) {
+          return GetParameterResponse.builder().parameter(toParameter(parameter)).build();
+        }
+      }
+      throw SsmException.builder().message("ParameterNotFound").build();
     }
 
-    for(int i = 0; i < parameters.length; i++) {
-      if(CREDENTIALS_AWS_NO_GET.equals(credentialsId) && i == 0) {
-        PowerMockito.when(awsSimpleSystemsManagementClient.getParameter(Mockito.argThat(new GetParameterRequestMatcher(parameters[i][NAME])))).thenThrow(
-          new AWSSimpleSystemsManagementException("AcessDenied")
-        );
-      } else {
-        PowerMockito.when(awsSimpleSystemsManagementClient.getParameter(Mockito.argThat(new GetParameterRequestMatcher(parameters[i][NAME])))).thenReturn(
-          new GetParameterResult().withParameter(new com.amazonaws.services.simplesystemsmanagement.model.Parameter().withValue(parameters[i][VALUE]))
-        );
+    @Override
+    public GetParametersByPathResponse getParametersByPath(GetParametersByPathRequest request) {
+      denyIf(CREDENTIALS_AWS_NO_GETBYPATH);
+      assertTrue(request.withDecryption(), "withDecryption");
+      List<String[]> matches = new ArrayList<>();
+      for(String[] parameter : parameters) {
+        if(parameter[NAME].startsWith(request.path())) {
+          matches.add(parameter);
+        }
+      }
+      int page = page(request.nextToken());
+      return GetParametersByPathResponse.builder().
+               parameters(toParameter(matches.get(page))).
+               nextToken(nextToken(page, matches)).
+               build();
+    }
+
+    @Override
+    public String serviceName() {
+      return SERVICE_NAME;
+    }
+
+    @Override
+    public void close() {
+      closed = true;
+    }
+
+    private void denyIf(String deniedCredentialsId) {
+      if(deniedCredentialsId.equals(credentialsId)) {
+        throw SsmException.builder().message("AccessDenied").build();
       }
     }
-  }
 
-  /**
-    * Generates <code>ParameterMetadata</code> return values.
-    */
-   private Collection<ParameterMetadata> mockParameterMetadata() {
-     Collection<ParameterMetadata> parameterMetadata = new ArrayList<ParameterMetadata>();
-     for(int i = 0; i < parameters.length; i++) {
-       parameterMetadata.add(new ParameterMetadata().withName(parameters[i][NAME]));
-     }
-     return parameterMetadata;
-   }
-
-  /**
-   * Generates <code>Parameter</code> return values.
-   */
-  private List<com.amazonaws.services.simplesystemsmanagement.model.Parameter> mockParameters() {
-    List<com.amazonaws.services.simplesystemsmanagement.model.Parameter> params =
-                 new ArrayList<com.amazonaws.services.simplesystemsmanagement.model.Parameter>();
-    for(int i = 0; i < parameters.length; i++) {
-      String parameterName = parameters[i][NAME];
-      if(isMatchedByNamePrefixes(parameterName) || StringUtils.isEmpty(path) || parameterName.startsWith(path)) {
-        params.add(new com.amazonaws.services.simplesystemsmanagement.model.Parameter().withName(parameterName).withValue(parameters[i][VALUE]));
-      }
-    }
-    return params;
-  }
-
-  /**
-   * Simulate match parameter name by prefixes
-   */
-  private boolean isMatchedByNamePrefixes(String parameterName) {
-    if (StringUtils.isEmpty(namePrefixes)) {
-      return false;
-    }
-    for (String namePrefix :  namePrefixes.split(",")) {
-      if (parameterName.startsWith(namePrefix)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * Mocks the static <code>getInstance()</code> and <code>getActiveInstance</code> methods
-   * of the <code>Jenkins</code> class.
-   */
-  private void mockJenkins() {
-    Jenkins jenkins = PowerMockito.mock(Jenkins.class);
-    PowerMockito.mockStatic(Jenkins.class);
-    PowerMockito.when(Jenkins.getInstance()).thenReturn(jenkins);
-    PowerMockito.when(Jenkins.getActiveInstance()).thenReturn(jenkins);
-  }
-
-  /**
-   * A mockito argument matcher that ensures the mocked getParameter() method
-   * returns the correct mocked values.
-   *
-   * @author Rik Turnbull
-   *
-   */
-  class GetParameterRequestMatcher extends ArgumentMatcher<GetParameterRequest> {
-    private String name;
-
-    /**
-     * Creates a new {@link GetParameterRequestMatcher}.
-     *
-     * @param name   parameter name to match
-     */
-    public GetParameterRequestMatcher(String name) {
-      this.name = name;
+    private static int page(String token) {
+      return token == null ? 0 : Integer.parseInt(token);
     }
 
-    /**
-     * Matches if <code>o</code> is a <code>GetParameterRequest</code> and its name
-     * matches <code>name</code>.
-     * @param o  a GetParameterRequest
-     */
-    public boolean matches(Object o) {
-      if(o instanceof GetParameterRequest) {
-        GetParameterRequest getParameterRequest = (GetParameterRequest)o;
-        return getParameterRequest.getName().equals(name);
-      } else {
-        return false;
-      }
+    private static String nextToken(int page, List<String[]> matches) {
+      return page + 1 < matches.size() ? String.valueOf(page + 1) : null;
+    }
+
+    private static Parameter toParameter(String[] parameter) {
+      return Parameter.builder().name(parameter[NAME]).value(parameter[VALUE]).build();
     }
   }
 }

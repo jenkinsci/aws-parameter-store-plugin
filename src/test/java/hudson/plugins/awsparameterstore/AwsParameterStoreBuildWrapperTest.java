@@ -23,152 +23,367 @@
   */
 package hudson.plugins.awsparameterstore;
 
-import java.util.Arrays;
-import java.util.Collection;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import jenkins.tasks.SimpleBuildWrapper;
+import com.cloudbees.hudson.plugins.folder.Folder;
+import com.cloudbees.hudson.plugins.folder.properties.FolderCredentialsProvider.FolderCredentialsProperty;
+import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsImpl;
+import com.cloudbees.plugins.credentials.Credentials;
+import com.cloudbees.plugins.credentials.CredentialsScope;
+import com.cloudbees.plugins.credentials.SystemCredentialsProvider;
+import com.cloudbees.plugins.credentials.domains.Domain;
+import com.cloudbees.plugins.credentials.domains.DomainCredentials;
+import com.sun.net.httpserver.HttpServer;
 
-import org.apache.commons.lang.StringUtils;
+import hudson.EnvVars;
+import hudson.Launcher;
+import hudson.model.AbstractBuild;
+import hudson.model.BuildListener;
+import hudson.model.FreeStyleBuild;
+import hudson.model.FreeStyleProject;
+import hudson.model.ParametersDefinitionProperty;
+import hudson.model.Result;
+import hudson.model.StringParameterDefinition;
 
-import org.junit.After;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
-import org.junit.runners.Parameterized.Parameter;
-import org.junit.runners.Parameterized.Parameters;
-import org.mockito.Mockito;
-import org.powermock.api.easymock.PowerMock;
-import org.powermock.api.easymock.annotation.Mock;
-import org.powermock.api.mockito.PowerMockito;
-import org.powermock.core.classloader.annotations.PowerMockIgnore;
-import org.powermock.core.classloader.annotations.PrepareForTest;
-import org.powermock.modules.junit4.PowerMockRunner;
-import org.powermock.modules.junit4.PowerMockRunnerDelegate;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import jenkins.model.ModifiableTopLevelItemGroup;
+
+import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
+import org.jenkinsci.plugins.workflow.job.WorkflowJob;
+import org.jenkinsci.plugins.workflow.job.WorkflowRun;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.TestBuilder;
+import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 /**
- * Run tests for {@link AwsParameterStoreService}.
+ * Tests for {@link AwsParameterStoreBuildWrapper} in a running Jenkins.
  *
  * @author Rik Turnbull
  *
  */
-@RunWith(PowerMockRunner.class)
-@PowerMockRunnerDelegate(value = Parameterized.class)
-@PrepareForTest({AwsParameterStoreBuildWrapper.class})
-public class AwsParameterStoreBuildWrapperTest {
+@WithJenkins
+class AwsParameterStoreBuildWrapperTest {
 
-  private final static String CREDENTIALS_AWS_ADMIN = "aws-admin";
-  private final static String CREDENTIALS_AWS_NO_DESCRIBE = "aws-nodescribe";
+  private static final String SECRET_PARAMETERS = """
+    {"Parameters":[
+      {"Name":"/service/secret","Type":"SecureString","Value":"s3cret-value"},
+      {"Name":"/service/key","Type":"SecureString","Value":"first-key-line\\nsecond-key-line"},
+      {"Name":"/service/short","Type":"SecureString","Value":"pa55wd\\n"},
+      {"Name":"/service/plain","Type":"String","Value":"plain-value"}
+    ]}
+    """;
 
-  private final static String REGION_NAME = "eu-west-1";
+  private static final String ACCESS_DENIED = "{\"__type\":\"AccessDeniedException\",\"message\":\"not authorized\"}";
 
-  @Parameter(0)
-  public String path;
-  @Parameter(1)
-  public Boolean recursive;
-  @Parameter(2)
-  public String credentialsId;
-  @Parameter(3)
-  public String naming;
-  @Parameter(4)
-  public String namePrefixes;
+  private JenkinsRule j;
+  private SsmStub ssm;
 
+  @BeforeEach
+  void setUp(JenkinsRule rule) throws IOException {
+    j = rule;
+    ssm = new SsmStub();
+  }
 
-  @Parameters
-  public static Collection<Object[]> data() {
-    return Arrays.asList(
-      new Object[][] {
-        {
-          "/service/",
-          false,
-          CREDENTIALS_AWS_ADMIN,
-          "basename",
-          ""
-        },
-        {
-          null,
-          true,
-          CREDENTIALS_AWS_NO_DESCRIBE,
-          "relative",
-          ""
-        },
-        {
-          null,
-          false,
-          CREDENTIALS_AWS_NO_DESCRIBE,
-          "",
-          "name_prefix"
+  @AfterEach
+  void tearDown() {
+    ssm.close();
+  }
+
+  @Test
+  void testBlankValuesAreNull() {
+    AwsParameterStoreBuildWrapper wrapper = new AwsParameterStoreBuildWrapper();
+    wrapper.setCredentialsId("");
+    wrapper.setPath(" ");
+    wrapper.setNamePrefixes(null);
+    assertNull(wrapper.getCredentialsId());
+    assertNull(wrapper.getPath());
+    assertNull(wrapper.getNamePrefixes());
+  }
+
+  /**
+   * Test that saving the job configuration page keeps every field.
+   */
+  @Test
+  void testConfigRoundTrip() throws Exception {
+    AwsParameterStoreBuildWrapper wrapper = new AwsParameterStoreBuildWrapper();
+    wrapper.setRegionName("eu-west-1");
+    wrapper.setPath("/service");
+    wrapper.setRecursive(true);
+    wrapper.setNaming("relative");
+    wrapper.setNamePrefixes("prefix1,prefix2");
+    wrapper.setFailOnError(true);
+    FreeStyleProject project = j.createFreeStyleProject();
+    project.getBuildWrappersList().add(wrapper);
+
+    j.configRoundtrip(project);
+
+    j.assertEqualDataBoundBeans(wrapper, project.getBuildWrappersList().get(AwsParameterStoreBuildWrapper.class));
+  }
+
+  /**
+   * Test that jobs saved by version 1.2.2 can still be loaded.
+   */
+  @Test
+  void testLoadsJobFromEarlierVersion() throws Exception {
+    String xml = """
+      <project>
+        <builders/>
+        <publishers/>
+        <buildWrappers>
+          <hudson.plugins.awsparameterstore.AwsParameterStoreBuildWrapper plugin="aws-parameter-store@1.2.2">
+            <credentialsId>aws-admin</credentialsId>
+            <regionName>eu-west-1</regionName>
+            <path>/service</path>
+            <recursive>true</recursive>
+            <naming>absolute</naming>
+            <namePrefixes>prefix</namePrefixes>
+          </hudson.plugins.awsparameterstore.AwsParameterStoreBuildWrapper>
+        </buildWrappers>
+      </project>
+      """;
+    FreeStyleProject project = (FreeStyleProject)j.jenkins.createProjectFromXML(
+      "old", new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+
+    AwsParameterStoreBuildWrapper wrapper = project.getBuildWrappersList().get(AwsParameterStoreBuildWrapper.class);
+    assertEquals("aws-admin", wrapper.getCredentialsId());
+    assertEquals("eu-west-1", wrapper.getRegionName());
+    assertEquals("/service", wrapper.getPath());
+    assertEquals(true, wrapper.getRecursive());
+    assertEquals("absolute", wrapper.getNaming());
+    assertEquals("prefix", wrapper.getNamePrefixes());
+    assertFalse(wrapper.isFailOnError());
+  }
+
+  /**
+   * Test a pipeline using the real AWS client against a stub HTTP endpoint.
+   */
+  @Test
+  void testPipeline() throws Exception {
+    ssm.respond(200, "{\"Parameters\":[{\"Name\":\"/service/app/name1\",\"Type\":\"String\",\"Value\":\"value1\"}]}");
+
+    j.assertLogContains("APP_NAME1 is value1", j.buildAndAssertSuccess(pipeline("""
+      stage('Test') {
+        echo "APP_NAME1 is ${env.APP_NAME1}"
+      }
+      """)));
+
+    assertEquals(1, ssm.requests.size());
+    String request = ssm.requests.get(0);
+    assertTrue(request.startsWith("AmazonSSM.GetParametersByPath "), request);
+    assertTrue(request.contains("Credential=test-key/"), request);
+    assertTrue(request.contains("/eu-west-1/ssm/"), request);
+    assertTrue(request.contains("\"Recursive\":true"), request);
+    assertTrue(request.contains("\"WithDecryption\":true"), request);
+  }
+
+  /**
+   * Test that only SecureString values are masked in a pipeline, including on an agent.
+   */
+  @Test
+  void testPipelineMasksSecureStrings() throws Exception {
+    j.createSlave("agent", "agent", null);
+    ssm.respond(200, SECRET_PARAMETERS);
+
+    WorkflowRun run = j.buildAndAssertSuccess(pipeline("""
+      echo "secret is ${env.SECRET}"
+      echo "plain is ${env.PLAIN}"
+      echo "key is ${env.KEY}"
+      echo "short is ${env.SHORT.trim()}."
+      node('agent') {
+        if(isUnix()) {
+          sh 'echo "agent secret is $SECRET"'
+        } else {
+          bat 'echo agent secret is %SECRET%'
         }
       }
-    );
+      """));
+
+    j.assertLogContains("secret is ****", run);
+    j.assertLogContains("agent secret is ****", run);
+    j.assertLogContains("plain is plain-value", run);
+    j.assertLogNotContains("s3cret-value", run);
+    j.assertLogContains("short is ****.", run);
+    j.assertLogNotContains("first-key-line", run);
+    j.assertLogNotContains("second-key-line", run);
   }
 
   /**
-   * Setups mock service classes.
-   */
-  @Before
-  public void setUp() {
-    mockAwsParameterStoreService();
-  }
-
-  /**
-   * Test that the getters return values set in the constructor.
-   */
-  @Test
-  public void testConstructor() {
-    AwsParameterStoreBuildWrapper awsParameterStoreBuildWrapper = new AwsParameterStoreBuildWrapper(credentialsId, REGION_NAME, path, recursive, naming, namePrefixes);
-    Assert.assertEquals("credentialsId", credentialsId, awsParameterStoreBuildWrapper.getCredentialsId());
-    Assert.assertEquals("regionName", REGION_NAME, awsParameterStoreBuildWrapper.getRegionName());
-    Assert.assertEquals("path", path, awsParameterStoreBuildWrapper.getPath());
-    Assert.assertEquals("recursive", recursive, awsParameterStoreBuildWrapper.getRecursive());
-    Assert.assertEquals("naming", naming, awsParameterStoreBuildWrapper.getNaming());
-    Assert.assertEquals("namePrefixes", namePrefixes, awsParameterStoreBuildWrapper.getNamePrefixes());
-  }
-
-  /**
-   * Test that the getters return values set in the constructor.
+   * Test that SecureString values are masked in a freestyle build, which decorates the log before fetching them.
    */
   @Test
-  public void testSetters() {
-    AwsParameterStoreBuildWrapper awsParameterStoreBuildWrapper = new AwsParameterStoreBuildWrapper();
-    awsParameterStoreBuildWrapper.setCredentialsId(credentialsId);
-    awsParameterStoreBuildWrapper.setRegionName(REGION_NAME);
-    awsParameterStoreBuildWrapper.setPath(path);
-    awsParameterStoreBuildWrapper.setRecursive(recursive);
-    awsParameterStoreBuildWrapper.setNaming(naming);
-    awsParameterStoreBuildWrapper.setNamePrefixes(namePrefixes);
+  void testFreestyleMasksSecureStrings() throws Exception {
+    ssm.respond(200, SECRET_PARAMETERS);
+    FreeStyleProject project = j.createFreeStyleProject();
+    project.addProperty(new ParametersDefinitionProperty(
+      new StringParameterDefinition("AWS_ACCESS_KEY_ID", "test-key"),
+      new StringParameterDefinition("AWS_SECRET_ACCESS_KEY", "test-secret")));
+    AwsParameterStoreBuildWrapper wrapper = new AwsParameterStoreBuildWrapper();
+    wrapper.setPath("/service");
+    wrapper.setNaming("relative");
+    project.getBuildWrappersList().add(wrapper);
+    project.getBuildersList().add(new TestBuilder() {
+      @Override
+      public boolean perform(AbstractBuild<?, ?> build, Launcher launcher, BuildListener listener) throws IOException, InterruptedException {
+        EnvVars env = build.getEnvironment(listener);
+        listener.getLogger().println("secret is " + env.get("SECRET"));
+        listener.getLogger().println("plain is " + env.get("PLAIN"));
+        return true;
+      }
+    });
 
-    Assert.assertEquals("credentialsId", credentialsId, awsParameterStoreBuildWrapper.getCredentialsId());
-    Assert.assertEquals("regionName", REGION_NAME, awsParameterStoreBuildWrapper.getRegionName());
-    Assert.assertEquals("path", path, awsParameterStoreBuildWrapper.getPath());
-    Assert.assertEquals("recursive", recursive, awsParameterStoreBuildWrapper.getRecursive());
-    Assert.assertEquals("naming", naming, awsParameterStoreBuildWrapper.getNaming());
-    Assert.assertEquals("namePrefixes", StringUtils.stripToNull(namePrefixes), awsParameterStoreBuildWrapper.getNamePrefixes());
+    FreeStyleBuild build = j.buildAndAssertSuccess(project);
+
+    j.assertLogContains("secret is ****", build);
+    j.assertLogContains("plain is plain-value", build);
+    j.assertLogNotContains("s3cret-value", build);
   }
 
   /**
-   * Test build wrapper setup.
+   * Test that by default problems are reported in the build log and the build continues.
    */
   @Test
-  public void testSetup() {
-    AwsParameterStoreBuildWrapper awsParameterStoreBuildWrapper = new AwsParameterStoreBuildWrapper(credentialsId, REGION_NAME, path, recursive, naming, namePrefixes);
-    try {
-      awsParameterStoreBuildWrapper.setUp((SimpleBuildWrapper.Context)null, null, null, null, null, null);
-    } catch(Exception e) {
-      Assert.fail("Unexpected exception: " + e.getMessage());
+  void testProblemsAreReported() throws Exception {
+    ssm.respond(400, ACCESS_DENIED);
+    WorkflowRun denied = j.buildAndAssertSuccess(pipeline("echo 'body ran'"));
+    j.assertLogContains("WARNING: AWS Parameter Store: Cannot fetch parameters by path \"/service\": not authorized", denied);
+    j.assertLogNotContains("No parameters found", denied);
+    j.assertLogContains("body ran", denied);
+
+    ssm.respond(200, "{\"Parameters\":[]}");
+    WorkflowRun empty = j.buildAndAssertSuccess(pipeline("echo 'body ran'"));
+    j.assertLogContains("WARNING: AWS Parameter Store: No parameters found in region eu-west-1", empty);
+    j.assertLogContains("body ran", empty);
+  }
+
+  /**
+   * Test that problems fail the build if failOnError is set.
+   */
+  @Test
+  void testFailOnError() throws Exception {
+    ssm.respond(400, ACCESS_DENIED);
+    WorkflowRun denied = j.buildAndAssertStatus(Result.FAILURE, pipeline("echo 'body ran'", "failOnError: true"));
+    j.assertLogContains("ERROR: AWS Parameter Store: Cannot fetch parameters by path \"/service\": not authorized", denied);
+    j.assertLogNotContains("body ran", denied);
+
+    ssm.respond(200, "{\"Parameters\":[]}");
+    WorkflowRun empty = j.buildAndAssertStatus(Result.FAILURE, pipeline("echo 'body ran'", "failOnError: true"));
+    j.assertLogContains("ERROR: AWS Parameter Store: No parameters found in region eu-west-1", empty);
+  }
+
+  /**
+   * Test that credentials are found in the job's folder first, then globally.
+   */
+  @Test
+  void testCredentials() throws Exception {
+    ssm.respond(200, SECRET_PARAMETERS);
+    List<Credentials> global = SystemCredentialsProvider.getInstance().getCredentials();
+    global.add(new AWSCredentialsImpl(CredentialsScope.GLOBAL, "both", "global-key", "secret", null));
+    global.add(new AWSCredentialsImpl(CredentialsScope.GLOBAL, "global", "global-key", "secret", null));
+    global.add(new AWSCredentialsImpl(CredentialsScope.SYSTEM, "system", "system-key", "secret", null));
+    Folder folder = j.createProject(Folder.class);
+    folder.addProperty(new FolderCredentialsProperty(new DomainCredentials[] {
+      new DomainCredentials(Domain.global(), List.of(
+        new AWSCredentialsImpl(CredentialsScope.GLOBAL, "both", "folder-key", "secret", null)))
+    }));
+
+    assertCredentials(folder, "both", "folder-key");
+    assertCredentials(folder, "global", "global-key");
+    assertCredentials(folder, "system", "system-key");
+    assertCredentials(j.jenkins, "both", "global-key");
+  }
+
+  private void assertCredentials(ModifiableTopLevelItemGroup parent, String credentialsId, String accessKeyId) throws Exception {
+    ssm.requests.clear();
+    j.buildAndAssertSuccess(credentialsPipeline(parent, credentialsId));
+    assertTrue(ssm.requests.get(0).contains("Credential=" + accessKeyId + "/"), ssm.requests.get(0));
+  }
+
+  @Test
+  void testCredentialsNotFound() throws Exception {
+    WorkflowRun run = j.buildAndAssertStatus(Result.FAILURE, credentialsPipeline(j.jenkins, "missing"));
+    j.assertLogContains("ERROR: AWS Parameter Store: Credentials \"missing\" not found", run);
+    assertTrue(ssm.requests.isEmpty());
+  }
+
+  private WorkflowJob credentialsPipeline(ModifiableTopLevelItemGroup parent, String credentialsId) throws Exception {
+    WorkflowJob job = (WorkflowJob)parent.createProject(
+      j.jenkins.getDescriptorByType(WorkflowJob.DescriptorImpl.class), "job-" + credentialsId, true);
+    job.setDefinition(new CpsFlowDefinition("""
+      node {
+        withAWSParameterStore(credentialsId: '%s', path: '/service', regionName: 'eu-west-1', failOnError: true) {
+        }
+      }
+      """.formatted(credentialsId), true));
+    return job;
+  }
+
+  private WorkflowJob pipeline(String body) throws Exception {
+    return pipeline(body, "failOnError: false");
+  }
+
+  private WorkflowJob pipeline(String body, String option) throws Exception {
+    WorkflowJob job = j.createProject(WorkflowJob.class);
+    job.setDefinition(new CpsFlowDefinition("""
+      node {
+        withEnv(['AWS_ACCESS_KEY_ID=test-key', 'AWS_SECRET_ACCESS_KEY=test-secret']) {
+          withAWSParameterStore(credentialsId: '', naming: 'relative', path: '/service', recursive: true, regionName: 'eu-west-1', %s) {
+      """.formatted(option) + body + """
+          }
+        }
+      }
+      """, true));
+    return job;
+  }
+
+  /**
+   * Stub AWS Systems Manager endpoint, which the real AWS client is configured to use.
+   */
+  private static class SsmStub implements AutoCloseable {
+    private static final String ENDPOINT_PROPERTY = "aws.endpointUrlSsm";
+
+    private final List<String> requests = new CopyOnWriteArrayList<>();
+    private final HttpServer server;
+    private volatile int status;
+    private volatile String response;
+
+    SsmStub() throws IOException {
+      server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+      server.createContext("/", exchange -> {
+        requests.add(exchange.getRequestHeaders().getFirst("X-Amz-Target") + " " +
+                     exchange.getRequestHeaders().getFirst("Authorization") + " " +
+                     new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        byte[] body = response.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "application/x-amz-json-1.1");
+        exchange.sendResponseHeaders(status, body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
+      });
+      server.start();
+      System.setProperty(ENDPOINT_PROPERTY, "http://127.0.0.1:" + server.getAddress().getPort());
     }
-  }
 
-  /**
-   * Mocks the<code>AwsParameterStoreService</code> class to prevent lots of AWS interaction.
-   */
-  private void mockAwsParameterStoreService() {
-    AwsParameterStoreService awsParameterStoreService = PowerMockito.mock(AwsParameterStoreService.class);
-    try {
-      PowerMockito.whenNew(AwsParameterStoreService.class).withAnyArguments().thenReturn(awsParameterStoreService);
-    } catch(Exception e) {
-      Assert.fail("Unexpected exception: " + e.getMessage());
+    void respond(int status, String response) {
+      this.status = status;
+      this.response = response;
+    }
+
+    @Override
+    public void close() {
+      System.clearProperty(ENDPOINT_PROPERTY);
+      server.stop(0);
     }
   }
 }

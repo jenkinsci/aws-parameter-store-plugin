@@ -23,42 +23,45 @@
   */
 package hudson.plugins.awsparameterstore;
 
+import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsHelper;
+import com.cloudbees.jenkins.plugins.awscredentials.AmazonWebServicesCredentials;
+import com.cloudbees.plugins.credentials.CredentialsProvider;
+
+import hudson.AbortException;
+import hudson.ProxyConfiguration;
+import hudson.Util;
+import hudson.model.Run;
+import hudson.model.TaskListener;
+import hudson.util.Secret;
+
+import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-import com.amazonaws.ClientConfiguration;
-import com.amazonaws.auth.AWSCredentials;
-import com.amazonaws.auth.AWSCredentialsProvider;
-import com.amazonaws.auth.AWSStaticCredentialsProvider;
-import com.amazonaws.auth.BasicAWSCredentials;
-import com.amazonaws.auth.BasicSessionCredentials;
-import com.amazonaws.regions.Region;
-import com.amazonaws.regions.RegionUtils;
-import com.amazonaws.regions.Regions;
-import com.amazonaws.services.simplesystemsmanagement.AWSSimpleSystemsManagement;
-import com.amazonaws.services.simplesystemsmanagement.AWSSimpleSystemsManagementClient;
-import com.amazonaws.services.simplesystemsmanagement.model.DescribeParametersRequest;
-import com.amazonaws.services.simplesystemsmanagement.model.DescribeParametersResult;
-import com.amazonaws.services.simplesystemsmanagement.model.GetParameterRequest;
-import com.amazonaws.services.simplesystemsmanagement.model.GetParameterResult;
-import com.amazonaws.services.simplesystemsmanagement.model.GetParametersByPathRequest;
-import com.amazonaws.services.simplesystemsmanagement.model.GetParametersByPathResult;
-import com.amazonaws.services.simplesystemsmanagement.model.Parameter;
-import com.amazonaws.services.simplesystemsmanagement.model.ParameterMetadata;
-import com.amazonaws.services.simplesystemsmanagement.model.ParameterStringFilter;
-
-import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsHelper;
-import com.cloudbees.jenkins.plugins.awscredentials.AmazonWebServicesCredentials;
-
-import hudson.ProxyConfiguration;
-
 import jenkins.model.Jenkins;
 import jenkins.tasks.SimpleBuildWrapper;
 
-import org.apache.commons.lang.StringUtils;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.http.apache.ApacheHttpClient;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.SsmClientBuilder;
+import software.amazon.awssdk.services.ssm.model.DescribeParametersRequest;
+import software.amazon.awssdk.services.ssm.model.DescribeParametersResponse;
+import software.amazon.awssdk.services.ssm.model.GetParameterRequest;
+import software.amazon.awssdk.services.ssm.model.GetParametersByPathRequest;
+import software.amazon.awssdk.services.ssm.model.GetParametersByPathResponse;
+import software.amazon.awssdk.services.ssm.model.Parameter;
+import software.amazon.awssdk.services.ssm.model.ParameterMetadata;
+import software.amazon.awssdk.services.ssm.model.ParameterStringFilter;
+import software.amazon.awssdk.services.ssm.model.ParameterType;
 
 /**
  * AWS Parameter Store client.
@@ -78,62 +81,66 @@ public class AwsParameterStoreService {
 
   private static final Logger LOGGER = Logger.getLogger(AwsParameterStoreService.class.getName());
 
-  private AWSSimpleSystemsManagement client;
+  private final String credentialsId;
+  private final String regionName;
 
-  private String credentialsId;
-  private String regionName;
+  private final Run<?, ?> run;
+  private final TaskListener listener;
+  private final boolean failOnError;
+
+  private final List<String> secrets = new ArrayList<>();
+  private boolean parametersFound;
+  private boolean problemReported;
 
   /**
    * Creates a new {@link AwsParameterStoreService}.
    *
    * @param credentialsId  AWS credentials identifier
    * @param regionName     AWS region name
+   * @param run            build which uses the credentials
+   * @param listener       where to report problems
+   * @param failOnError    whether problems fail the build
    */
-  public AwsParameterStoreService(String credentialsId, String regionName) {
+  public AwsParameterStoreService(String credentialsId, String regionName, Run<?, ?> run, TaskListener listener, boolean failOnError) {
     this.credentialsId = credentialsId;
-    this.regionName = StringUtils.defaultString(regionName, DEFAULT_REGION);
+    final String region = Util.fixEmptyAndTrim(regionName);
+    this.regionName = region == null ? DEFAULT_REGION : region;
+    this.run = run;
+    this.listener = listener;
+    this.failOnError = failOnError;
   }
 
   /**
-   * Returns an {@link AWSSimpleSystemsManagement}.
-   * @param env execution environment variables
+   * Creates an {@link SsmClient} using the <code>credentialsId</code> and <code>regionName</code>.
+   * The caller must close it.
    *
-   * @return {@link AWSSimpleSystemsManagement} singleton using the <code>credentialsId</code>
-   * and <code>regionName</code>
+   * @param env execution environment variables
+   * @return a new {@link SsmClient}
+   * @throws AbortException if the credentials are not found and <code>failOnError</code> is set
    */
-  private synchronized AWSSimpleSystemsManagement getAWSSimpleSystemsManagement(Map<String,String> env) {
-    if(client == null) {
-      ClientConfiguration clientConfiguration = new ClientConfiguration();
-      Jenkins jenkins = Jenkins.getInstance();
-      if(jenkins != null) {
-        ProxyConfiguration proxy = jenkins.proxy;
-        if(proxy != null) {
-          clientConfiguration.setProxyHost(proxy.name);
-          clientConfiguration.setProxyPort(proxy.port);
-          clientConfiguration.setProxyUsername(proxy.getUserName());
-          clientConfiguration.setProxyPassword(proxy.getPassword());
-        }
-      }
-
-      // try and use either credentials provider from Jenkins or environment variables
-      // otherwise fallback to default AWS credential chain from Jenkins master
-      AWSCredentialsProvider credentialsProvider = getAWSCredentialsProvider(env, credentialsId);
-      if(credentialsProvider == null) {
-        client = AWSSimpleSystemsManagementClient.
-                   builder().
-                   withClientConfiguration(clientConfiguration).
-                   withRegion(regionName).
-                   build();
-      } else {
-        client = AWSSimpleSystemsManagementClient.
-                   builder().
-                   withCredentials(credentialsProvider).
-                   withClientConfiguration(clientConfiguration).
-                   withRegion(regionName).
-                   build();
-      }
+  SsmClient createClient(Map<String,String> env) throws AbortException {
+    final ApacheHttpClient.Builder httpClientBuilder = ApacheHttpClient.builder();
+    final ProxyConfiguration proxy = Jenkins.get().getProxy();
+    if(proxy != null && Util.fixEmptyAndTrim(proxy.name) != null) {
+      httpClientBuilder.proxyConfiguration(
+        software.amazon.awssdk.http.apache.ProxyConfiguration.builder().
+          endpoint(URI.create("http://" + proxy.name + ":" + proxy.port)).
+          username(proxy.getUserName()).
+          password(Secret.toString(proxy.getSecretPassword())).
+          build());
     }
-    return client;
+
+    final SsmClientBuilder clientBuilder = SsmClient.builder().
+                                             httpClientBuilder(httpClientBuilder).
+                                             region(Region.of(regionName));
+
+    // try and use either credentials provider from Jenkins or environment variables
+    // otherwise fallback to default AWS credential chain from Jenkins controller
+    final AwsCredentialsProvider credentialsProvider = getAwsCredentialsProvider(env);
+    if(credentialsProvider != null) {
+      clientBuilder.credentialsProvider(credentialsProvider);
+    }
+    return clientBuilder.build();
   }
 
   /**
@@ -142,37 +149,45 @@ public class AwsParameterStoreService {
    * set then use static credentials provider, otherwise return none.
    *
    * @param env execution environment variables
-   * @param credentialsId Jenkins credentials identifier
    * @return AWS credentials provider for <code>credentialsId</code> or from
    * environment
+   * @throws AbortException if the credentials are not found and <code>failOnError</code> is set
    */
-  private AWSCredentialsProvider getAWSCredentialsProvider(Map<String,String> env, String credentialsId) {
-    AWSCredentialsProvider credentialsProvider = null;
-
-    if(StringUtils.isEmpty(credentialsId)) {
-      if(env.containsKey(AWS_ACCESS_KEY_ID) && env.containsKey(AWS_SECRET_ACCESS_KEY)) {
-        if(env.containsKey(AWS_SESSION_TOKEN)) {
-          credentialsProvider = new AWSStaticCredentialsProvider(
-                                  new BasicSessionCredentials(
-                                    env.get(AWS_ACCESS_KEY_ID),
-                                    env.get(AWS_SECRET_ACCESS_KEY),
-                                    env.get(AWS_SESSION_TOKEN)
-                                  )
-                                );
-        } else {
-          credentialsProvider = new AWSStaticCredentialsProvider(
-                                  new BasicAWSCredentials(
-                                    env.get(AWS_ACCESS_KEY_ID),
-                                    env.get(AWS_SECRET_ACCESS_KEY)
-                                  )
-                                );
-        }
+  private AwsCredentialsProvider getAwsCredentialsProvider(Map<String,String> env) throws AbortException {
+    if(Util.fixEmpty(credentialsId) != null) {
+      AmazonWebServicesCredentials credentials =
+        CredentialsProvider.findCredentialById(credentialsId, AmazonWebServicesCredentials.class, run);
+      if(credentials == null) {
+        // earlier versions only looked here, which also finds credentials with system scope
+        credentials = AWSCredentialsHelper.getCredentials(credentialsId, Jenkins.get());
       }
-    } else {
-      credentialsProvider = AWSCredentialsHelper.getCredentials(credentialsId, Jenkins.getActiveInstance());
+      if(credentials == null) {
+        report("Credentials \"" + credentialsId + "\" not found, using the default credentials provider chain", null);
+      }
+      return credentials;
     }
 
-    return credentialsProvider;
+    return getEnvironmentCredentialsProvider(env);
+  }
+
+  /**
+   * Gets AWS credentials provider from environment variables. Blank variables are treated as not set.
+   *
+   * @param env execution environment variables
+   * @return AWS credentials provider, or <code>null</code> if the access key is not set
+   */
+  static AwsCredentialsProvider getEnvironmentCredentialsProvider(Map<String,String> env) {
+    final String accessKeyId = Util.fixEmptyAndTrim(env.get(AWS_ACCESS_KEY_ID));
+    final String secretAccessKey = Util.fixEmptyAndTrim(env.get(AWS_SECRET_ACCESS_KEY));
+    if(accessKeyId == null || secretAccessKey == null) {
+      return null;
+    }
+
+    final String sessionToken = Util.fixEmptyAndTrim(env.get(AWS_SESSION_TOKEN));
+    return StaticCredentialsProvider.create(
+      sessionToken == null
+        ? AwsBasicCredentials.create(accessKeyId, secretAccessKey)
+        : AwsSessionCredentials.create(accessKeyId, secretAccessKey, sessionToken));
   }
 
   /**
@@ -184,12 +199,18 @@ public class AwsParameterStoreService {
    * @param recursive     fetch all parameters within a hierarchy
    * @param naming        environment variable naming: basename, relative, absolute
    * @param namePrefixes  filter parameters by Name with beginsWith filter
+   * @throws AbortException if there is a problem and <code>failOnError</code> is set
    */
-  public void buildEnvVars(SimpleBuildWrapper.Context context, Map<String,String> env, String path, Boolean recursive, String naming, String namePrefixes)  {
-    if(StringUtils.isEmpty(path)) {
-      buildEnvVarsWithParameters(context, env, namePrefixes);
-    } else {
-      buildEnvVarsWithParametersByPath(context, env, path, recursive, naming);
+  public void buildEnvVars(SimpleBuildWrapper.Context context, Map<String,String> env, String path, Boolean recursive, String naming, String namePrefixes) throws AbortException {
+    try(SsmClient client = createClient(env)) {
+      if(Util.fixEmpty(path) == null) {
+        buildEnvVarsWithParameters(context, client, naming, namePrefixes);
+      } else {
+        buildEnvVarsWithParametersByPath(context, client, path, recursive, naming);
+      }
+    }
+    if(!parametersFound && !problemReported) {
+      report("No parameters found in region " + regionName, null);
     }
   }
 
@@ -197,40 +218,34 @@ public class AwsParameterStoreService {
    * Adds environment variables to <code>context</code> using <code>describeParameters</code>.
    *
    * @param context       SimpleBuildWrapper context
-   * @param env           execution environment variables
+   * @param client        AWS Systems Manager client
+   * @param naming        environment variable naming: basename, relative, absolute
    * @param namePrefixes  filter parameters by Name with beginsWith filter
    */
-  private void buildEnvVarsWithParameters(SimpleBuildWrapper.Context context, Map<String,String> env, String namePrefixes) {
-    final AWSSimpleSystemsManagement client = getAWSSimpleSystemsManagement(env);
-    final List<String> names = new ArrayList<String>();
+  private void buildEnvVarsWithParameters(SimpleBuildWrapper.Context context, SsmClient client, String naming, String namePrefixes) throws AbortException {
+    final List<String> names = new ArrayList<>();
 
     try {
-      DescribeParametersRequest describeParametersRequest = new DescribeParametersRequest().withMaxResults(1);
-      if (!StringUtils.isEmpty(namePrefixes)) {
-        describeParametersRequest = describeParametersRequest.withParameterFilters(
-                new ParameterStringFilter().withKey("Name").withOption("BeginsWith").withValues(namePrefixes.split(",")));
+      final DescribeParametersRequest.Builder describeParametersRequest = DescribeParametersRequest.builder().maxResults(50);
+      if(Util.fixEmpty(namePrefixes) != null) {
+        describeParametersRequest.parameterFilters(
+          ParameterStringFilter.builder().key("Name").option("BeginsWith").values(namePrefixes.split(",")).build());
       }
-
-
-      do {
-        final DescribeParametersResult describeParametersResult = client.describeParameters(describeParametersRequest);
-        for(ParameterMetadata metadata : describeParametersResult.getParameters()) {
-          names.add(metadata.getName());
+      for(DescribeParametersResponse page : client.describeParametersPaginator(describeParametersRequest.build())) {
+        for(ParameterMetadata metadata : page.parameters()) {
+          names.add(metadata.name());
         }
-        describeParametersRequest.setNextToken(describeParametersResult.getNextToken());
-      } while(describeParametersRequest.getNextToken() != null);
-    } catch(Exception e) {
-      LOGGER.log(Level.WARNING, "Cannot fetch parameters: " + e.getMessage(), e);
+      }
+    } catch(RuntimeException e) {
+      report("Cannot fetch parameters", e);
     }
 
-    final GetParameterRequest getParameterRequest = new GetParameterRequest().withWithDecryption(true);
     for(String name : names) {
-      getParameterRequest.setName(name);
       try {
-        context.env(toEnvironmentVariable(name),
-          client.getParameter(getParameterRequest).getParameter().getValue());
-      } catch(Exception e) {
-        LOGGER.log(Level.WARNING, "Cannot fetch parameter: \"" + name + "\"", e);
+        final GetParameterRequest getParameterRequest = GetParameterRequest.builder().name(name).withDecryption(true).build();
+        addParameter(context, toEnvironmentVariable(name, null, naming), client.getParameter(getParameterRequest).parameter());
+      } catch(RuntimeException e) {
+        report("Cannot fetch parameter \"" + name + "\"", e);
       }
     }
   }
@@ -239,67 +254,86 @@ public class AwsParameterStoreService {
    * Adds environment variables to <code>context</code> using <code>getParametersByPath</code>.
    *
    * @param context       SimpleBuildWrapper context
-   * @param env           execution environment variables
+   * @param client        AWS Systems Manager client
    * @param path          hierarchy for the parameter
    * @param recursive     fetch all parameters within a hierarchy
    * @param naming        environment variable naming: basename, relative, absolute
    */
-  public void buildEnvVarsWithParametersByPath(SimpleBuildWrapper.Context context, Map<String,String> env, String path, Boolean recursive, String naming)  {
-    final AWSSimpleSystemsManagement client = getAWSSimpleSystemsManagement(env);
-
+  private void buildEnvVarsWithParametersByPath(SimpleBuildWrapper.Context context, SsmClient client, String path, Boolean recursive, String naming) throws AbortException {
     try {
       final GetParametersByPathRequest getParametersByPathRequest =
-         new GetParametersByPathRequest().withPath(path).
-                                          withRecursive(recursive).
-                                          withWithDecryption(true);
-      do {
-        final GetParametersByPathResult getParametersByPathResult = client.getParametersByPath(getParametersByPathRequest);
-        for(Parameter parameter : getParametersByPathResult.getParameters()) {
+         GetParametersByPathRequest.builder().path(path).
+                                              recursive(recursive).
+                                              withDecryption(true).
+                                              build();
+      for(GetParametersByPathResponse page : client.getParametersByPathPaginator(getParametersByPathRequest)) {
+        for(Parameter parameter : page.parameters()) {
           try {
-            context.env(toEnvironmentVariable(parameter.getName(), path, naming), parameter.getValue());
-          } catch(Exception e) {
-            LOGGER.log(Level.WARNING, "Cannot add parameter to environment: " + e.getMessage(), e);
+            addParameter(context, toEnvironmentVariable(parameter.name(), path, naming), parameter);
+          } catch(RuntimeException e) {
+            report("Cannot add parameter \"" + parameter.name() + "\" to environment", e);
           }
         }
-        getParametersByPathRequest.setNextToken(getParametersByPathResult.getNextToken());
-      } while(getParametersByPathRequest.getNextToken() != null);
-    } catch(Exception e) {
-      LOGGER.log(Level.WARNING, "Cannot fetch parameters by path: " + e.getMessage(), e);
+      }
+    } catch(RuntimeException e) {
+      report("Cannot fetch parameters by path \"" + path + "\"", e);
     }
   }
 
+  private void addParameter(SimpleBuildWrapper.Context context, String environmentVariable, Parameter parameter) {
+    parametersFound = true;
+    if(parameter.type() == ParameterType.SECURE_STRING && parameter.value() != null) {
+      secrets.add(parameter.value());
+    }
+    context.env(environmentVariable, parameter.value());
+  }
+
   /**
-   * Converts <code>name</code> to uppercase. All non alphanumeric characters are converted to underscores.
+   * Reports a problem in the build log, or fails the build if <code>failOnError</code> is set.
    *
-   * @param name    parameter name
+   * @param problem  description of the problem
+   * @param cause    cause of the problem, or <code>null</code>
+   * @throws AbortException if <code>failOnError</code> is set
    */
-  private String toEnvironmentVariable(String name) {
-    return toEnvironmentVariable(name, null, null);
+  private void report(String problem, RuntimeException cause) throws AbortException {
+    problemReported = true;
+    LOGGER.log(Level.WARNING, problem, cause);
+    final String message = "AWS Parameter Store: " + problem + (cause == null ? "" : ": " + cause.getMessage());
+    if(failOnError) {
+      throw new AbortException(message);
+    }
+    listener.getLogger().println("WARNING: " + message);
+  }
+
+  /**
+   * Gets the decrypted values of the <code>SecureString</code> parameters which have been fetched.
+   *
+   * @return values which must not appear in the build log
+   */
+  List<String> getSecrets() {
+    return Collections.unmodifiableList(secrets);
   }
 
   /**
    * Converts <code>name</code> to uppercase. All non alphanumeric characters are converted to underscores.
    * If <code>naming</code> is <code>basename</code> then the environment variable name is anything after the
    * last '/' in the parameter name, if it is <code>relative</code> then the environment variable name is
-   * anything after the <code>path</code>, otherwise the full path is used.
+   * anything after the <code>path</code>, otherwise the full path is used. The default is <code>basename</code>
+   * when there is a <code>path</code>, and the full path when there is not.
    *
    * @param name    parameter name
-   * @param path    hierarchy for the parameter
+   * @param path    hierarchy for the parameter, or <code>null</code>
    * @param naming  environment variable naming: basename, relative, absolute
    */
   private String toEnvironmentVariable(String name, String path, String naming) {
-    StringBuffer environmentVariable = new StringBuffer();
+    StringBuilder environmentVariable = new StringBuilder();
     int start = 0;
-    if(path != null) {
-      if(NAMING_RELATIVE.equals(naming)) {
-        if(name.length() > path.length()) {
-          start = path.length();
-        }
-      } else if(NAMING_ABSOLUTE.equals(naming)) {
-        start = 1;
-      } else {
-        start = name.lastIndexOf('/')+1;
+    if(NAMING_RELATIVE.equals(naming)) {
+      if(path != null && name.length() > path.length()) {
+        start = path.length();
       }
+    } else if(NAMING_BASENAME.equals(naming) || (path != null && !NAMING_ABSOLUTE.equals(naming))) {
+      start = name.lastIndexOf('/')+1;
     }
     if(name.charAt(start) == '/') {
       start++;
