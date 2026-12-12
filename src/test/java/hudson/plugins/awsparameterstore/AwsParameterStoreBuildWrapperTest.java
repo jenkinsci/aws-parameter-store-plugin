@@ -151,7 +151,9 @@ class AwsParameterStoreBuildWrapperTest {
         node {
           withEnv(['AWS_ACCESS_KEY_ID=test-key', 'AWS_SECRET_ACCESS_KEY=test-secret']) {
             withAWSParameterStore(credentialsId: '', naming: 'relative', path: '/service', recursive: true, regionName: 'eu-west-1') {
-              echo "APP_NAME1 is ${env.APP_NAME1}"
+              stage('Test') {
+                echo "APP_NAME1 is ${env.APP_NAME1}"
+              }
             }
           }
         }
