@@ -3,6 +3,7 @@
   * Require Jenkins 2.568.3 and Java 21
   * Migrate to AWS SDK for Java 2.x
   * Remove use of Commons Lang 2, which was removed from Jenkins 2.579
+  * **Breaking:** `naming: 'basename'` is no longer ignored when there is no `path`, for example when using `namePrefixes` ([#14](https://github.com/jenkinsci/aws-parameter-store-plugin/issues/14)). To keep the previous environment variable names use `naming: 'absolute'`
 
 ## 1.2.2 (2020-01-05)
 

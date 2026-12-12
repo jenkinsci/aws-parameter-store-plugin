@@ -12,6 +12,8 @@ This plugin is compatible with [AWS Parameter Store Hierarchies](https://docs.aw
   * **relative** - anything after the **path** is the variable name (e.g. with path `/service`, parameter `/service/app/param` becomes `APP_PARAM`)
   * **absolute** - the full path with parameter name is the variable name (e.g. with path `/service`, parameter `/service/app/param` becomes `SERVICE_APP_PARAM`)
 
+If **naming** is not set it defaults to **basename** when there is a **path** and to **absolute** when there is not. **relative** needs a **path**; without one it is the same as **absolute**.
+
 Parameter types are handled as follow:
 
   * **String** parameter values are unchanged

@@ -161,7 +161,7 @@ public class AwsParameterStoreService {
   public void buildEnvVars(SimpleBuildWrapper.Context context, Map<String,String> env, String path, Boolean recursive, String naming, String namePrefixes)  {
     try(SsmClient client = createClient(env)) {
       if(Util.fixEmpty(path) == null) {
-        buildEnvVarsWithParameters(context, client, namePrefixes);
+        buildEnvVarsWithParameters(context, client, naming, namePrefixes);
       } else {
         buildEnvVarsWithParametersByPath(context, client, path, recursive, naming);
       }
@@ -173,9 +173,10 @@ public class AwsParameterStoreService {
    *
    * @param context       SimpleBuildWrapper context
    * @param client        AWS Systems Manager client
+   * @param naming        environment variable naming: basename, relative, absolute
    * @param namePrefixes  filter parameters by Name with beginsWith filter
    */
-  private void buildEnvVarsWithParameters(SimpleBuildWrapper.Context context, SsmClient client, String namePrefixes) {
+  private void buildEnvVarsWithParameters(SimpleBuildWrapper.Context context, SsmClient client, String naming, String namePrefixes) {
     final List<String> names = new ArrayList<>();
 
     try {
@@ -196,7 +197,7 @@ public class AwsParameterStoreService {
     for(String name : names) {
       try {
         final GetParameterRequest getParameterRequest = GetParameterRequest.builder().name(name).withDecryption(true).build();
-        context.env(toEnvironmentVariable(name), client.getParameter(getParameterRequest).parameter().value());
+        context.env(toEnvironmentVariable(name, null, naming), client.getParameter(getParameterRequest).parameter().value());
       } catch(Exception e) {
         LOGGER.log(Level.WARNING, "Cannot fetch parameter: \"" + name + "\"", e);
       }
@@ -235,36 +236,24 @@ public class AwsParameterStoreService {
 
   /**
    * Converts <code>name</code> to uppercase. All non alphanumeric characters are converted to underscores.
-   *
-   * @param name    parameter name
-   */
-  private String toEnvironmentVariable(String name) {
-    return toEnvironmentVariable(name, null, null);
-  }
-
-  /**
-   * Converts <code>name</code> to uppercase. All non alphanumeric characters are converted to underscores.
    * If <code>naming</code> is <code>basename</code> then the environment variable name is anything after the
    * last '/' in the parameter name, if it is <code>relative</code> then the environment variable name is
-   * anything after the <code>path</code>, otherwise the full path is used.
+   * anything after the <code>path</code>, otherwise the full path is used. The default is <code>basename</code>
+   * when there is a <code>path</code>, and the full path when there is not.
    *
    * @param name    parameter name
-   * @param path    hierarchy for the parameter
+   * @param path    hierarchy for the parameter, or <code>null</code>
    * @param naming  environment variable naming: basename, relative, absolute
    */
   private String toEnvironmentVariable(String name, String path, String naming) {
-    StringBuffer environmentVariable = new StringBuffer();
+    StringBuilder environmentVariable = new StringBuilder();
     int start = 0;
-    if(path != null) {
-      if(NAMING_RELATIVE.equals(naming)) {
-        if(name.length() > path.length()) {
-          start = path.length();
-        }
-      } else if(NAMING_ABSOLUTE.equals(naming)) {
-        start = 1;
-      } else {
-        start = name.lastIndexOf('/')+1;
+    if(NAMING_RELATIVE.equals(naming)) {
+      if(path != null && name.length() > path.length()) {
+        start = path.length();
       }
+    } else if(NAMING_BASENAME.equals(naming) || (path != null && !NAMING_ABSOLUTE.equals(naming))) {
+      start = name.lastIndexOf('/')+1;
     }
     if(name.charAt(start) == '/') {
       start++;

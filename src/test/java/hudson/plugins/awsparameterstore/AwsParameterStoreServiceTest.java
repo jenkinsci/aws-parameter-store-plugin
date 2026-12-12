@@ -179,6 +179,42 @@ class AwsParameterStoreServiceTest {
           new String[][] { { "PREFIX1_NAME1", "value1" }, { "PREFIX2_NAME2", "value2" } },
           CREDENTIALS_AWS_ADMIN
         },
+        { /* namePrefixes with naming = basename */
+          new String[][] { { "/service/app/name1", "value1" }, { "/service/name2", "value2" }, { "/ignore/name3", "value3" } },
+          null,
+          false,
+          "basename",
+          "/service/app/name1,/service/name2",
+          new String[][] { { "NAME1", "value1" }, { "NAME2", "value2" }, { "NAME3", null } },
+          CREDENTIALS_AWS_ADMIN
+        },
+        { /* namePrefixes with naming = absolute */
+          new String[][] { { "/service/app/name1", "value1" }, { "/service/name2", "value2" }, { "/ignore/name3", "value3" } },
+          null,
+          false,
+          "absolute",
+          "/service/app/name1,/service/name2",
+          new String[][] { { "SERVICE_APP_NAME1", "value1" }, { "SERVICE_NAME2", "value2" }, { "NAME3", null } },
+          CREDENTIALS_AWS_ADMIN
+        },
+        { /* namePrefixes with naming = relative, which needs a path */
+          new String[][] { { "/service/app/name1", "value1" }, { "/service/name2", "value2" }, { "/ignore/name3", "value3" } },
+          null,
+          false,
+          "relative",
+          "/service/app/name1,/service/name2",
+          new String[][] { { "SERVICE_APP_NAME1", "value1" }, { "SERVICE_NAME2", "value2" }, { "NAME3", null } },
+          CREDENTIALS_AWS_ADMIN
+        },
+        { /* namePrefixes with naming = null */
+          new String[][] { { "/service/app/name1", "value1" }, { "/service/name2", "value2" }, { "/ignore/name3", "value3" } },
+          null,
+          false,
+          null,
+          "/service/app/name1,/service/name2",
+          new String[][] { { "SERVICE_APP_NAME1", "value1" }, { "SERVICE_NAME2", "value2" }, { "NAME3", null } },
+          CREDENTIALS_AWS_ADMIN
+        },
         { /* empty values */
           new String[][] { { "name1", "" }, { "name2", null }, { "name3","value3" } },
           null,
