@@ -24,6 +24,7 @@
 package hudson.plugins.awsparameterstore;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import hudson.EnvVars;
@@ -36,9 +37,13 @@ import java.util.stream.Stream;
 
 import jenkins.tasks.SimpleBuildWrapper;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentials;
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.DescribeParametersRequest;
 import software.amazon.awssdk.services.ssm.model.DescribeParametersResponse;
@@ -276,6 +281,26 @@ class AwsParameterStoreServiceTest {
       assertEquals(variable[VALUE], context.getEnv().get(variable[NAME]), variable[NAME]);
     }
     assertTrue(client.closed, "client closed");
+  }
+
+  @Test
+  void testBlankEnvironmentCredentialsAreIgnored() {
+    assertNull(AwsParameterStoreService.getEnvironmentCredentialsProvider(Map.of()));
+    assertNull(AwsParameterStoreService.getEnvironmentCredentialsProvider(
+      Map.of("AWS_ACCESS_KEY_ID", "", "AWS_SECRET_ACCESS_KEY", "")));
+    assertNull(AwsParameterStoreService.getEnvironmentCredentialsProvider(
+      Map.of("AWS_ACCESS_KEY_ID", "key", "AWS_SECRET_ACCESS_KEY", " ")));
+  }
+
+  @Test
+  void testEnvironmentCredentials() {
+    AwsCredentials basic = AwsParameterStoreService.getEnvironmentCredentialsProvider(
+      Map.of("AWS_ACCESS_KEY_ID", "key", "AWS_SECRET_ACCESS_KEY", "secret", "AWS_SESSION_TOKEN", "")).resolveCredentials();
+    assertEquals(AwsBasicCredentials.create("key", "secret"), basic);
+
+    AwsCredentials session = AwsParameterStoreService.getEnvironmentCredentialsProvider(
+      Map.of("AWS_ACCESS_KEY_ID", "key", "AWS_SECRET_ACCESS_KEY", "secret", "AWS_SESSION_TOKEN", "token")).resolveCredentials();
+    assertEquals(AwsSessionCredentials.create("key", "secret", "token"), session);
   }
 
   /**

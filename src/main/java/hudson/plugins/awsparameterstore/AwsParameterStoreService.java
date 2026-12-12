@@ -135,13 +135,23 @@ public class AwsParameterStoreService {
       return AWSCredentialsHelper.getCredentials(credentialsId, Jenkins.get());
     }
 
-    final String accessKeyId = env.get(AWS_ACCESS_KEY_ID);
-    final String secretAccessKey = env.get(AWS_SECRET_ACCESS_KEY);
+    return getEnvironmentCredentialsProvider(env);
+  }
+
+  /**
+   * Gets AWS credentials provider from environment variables. Blank variables are treated as not set.
+   *
+   * @param env execution environment variables
+   * @return AWS credentials provider, or <code>null</code> if the access key is not set
+   */
+  static AwsCredentialsProvider getEnvironmentCredentialsProvider(Map<String,String> env) {
+    final String accessKeyId = Util.fixEmptyAndTrim(env.get(AWS_ACCESS_KEY_ID));
+    final String secretAccessKey = Util.fixEmptyAndTrim(env.get(AWS_SECRET_ACCESS_KEY));
     if(accessKeyId == null || secretAccessKey == null) {
       return null;
     }
 
-    final String sessionToken = env.get(AWS_SESSION_TOKEN);
+    final String sessionToken = Util.fixEmptyAndTrim(env.get(AWS_SESSION_TOKEN));
     return StaticCredentialsProvider.create(
       sessionToken == null
         ? AwsBasicCredentials.create(accessKeyId, secretAccessKey)
