@@ -5,6 +5,7 @@
   * Remove use of Commons Lang 2, which was removed from Jenkins 2.579
   * Mask `SecureString` values in the build log ([#12](https://github.com/jenkinsci/aws-parameter-store-plugin/issues/12))
   * Report problems fetching parameters in the build log, and add `failOnError` to fail the build instead ([#9](https://github.com/jenkinsci/aws-parameter-store-plugin/issues/9))
+  * Use credentials from the folder of the job, in preference to global credentials with the same id ([#9](https://github.com/jenkinsci/aws-parameter-store-plugin/issues/9))
   * **Breaking:** `naming: 'basename'` is no longer ignored when there is no `path`, for example when using `namePrefixes` ([#14](https://github.com/jenkinsci/aws-parameter-store-plugin/issues/14)). To keep the previous environment variable names use `naming: 'absolute'`
 
 ## 1.2.2 (2020-01-05)

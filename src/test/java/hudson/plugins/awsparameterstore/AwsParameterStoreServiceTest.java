@@ -269,7 +269,7 @@ class AwsParameterStoreServiceTest {
   void testBuildEnvVars(String[][] parameters, String path, Boolean recursive, String naming, String namePrefixes, String[][] expected, String credentialsId) throws Exception {
     SimpleBuildWrapper.Context context = new SimpleBuildWrapper.Context();
     FakeSsmClient client = new FakeSsmClient(parameters, credentialsId);
-    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, REGION_NAME, TaskListener.NULL, false) {
+    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, REGION_NAME, null, TaskListener.NULL, false) {
       @Override
       SsmClient createClient(Map<String,String> env) {
         return client;

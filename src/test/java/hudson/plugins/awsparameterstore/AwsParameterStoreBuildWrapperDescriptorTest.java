@@ -28,16 +28,29 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsImpl;
+import com.cloudbees.hudson.plugins.folder.Folder;
+import com.cloudbees.hudson.plugins.folder.properties.FolderCredentialsProvider.FolderCredentialsProperty;
 import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.SystemCredentialsProvider;
+import com.cloudbees.plugins.credentials.domains.Domain;
+import com.cloudbees.plugins.credentials.domains.DomainCredentials;
 
+import hudson.model.FreeStyleProject;
+import hudson.model.Item;
+import hudson.model.User;
+import hudson.security.ACL;
+import hudson.security.ACLContext;
 import hudson.util.ListBoxModel;
 
 import java.util.List;
+import java.util.Set;
+
+import jenkins.model.Jenkins;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.MockAuthorizationStrategy;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 /**
@@ -49,18 +62,47 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 @WithJenkins
 class AwsParameterStoreBuildWrapperDescriptorTest {
 
+  private JenkinsRule j;
   private AwsParameterStoreBuildWrapper.DescriptorImpl descriptor;
 
   @BeforeEach
-  void setUp(JenkinsRule j) {
+  void setUp(JenkinsRule rule) {
+    j = rule;
     descriptor = j.jenkins.getDescriptorByType(AwsParameterStoreBuildWrapper.DescriptorImpl.class);
   }
 
   @Test
-  void testDoFillCredentialsIdItems() {
+  void testDoFillCredentialsIdItems() throws Exception {
     SystemCredentialsProvider.getInstance().getCredentials().add(
-      new AWSCredentialsImpl(CredentialsScope.GLOBAL, "aws-admin", "key", "secret", "description"));
-    assertTrue(values(descriptor.doFillCredentialsIdItems()).contains("aws-admin"));
+      new AWSCredentialsImpl(CredentialsScope.GLOBAL, "global", "key", "secret", "description"));
+    Folder folder = j.createProject(Folder.class);
+    folder.addProperty(new FolderCredentialsProperty(new DomainCredentials[] {
+      new DomainCredentials(Domain.global(), List.of(
+        new AWSCredentialsImpl(CredentialsScope.GLOBAL, "folder", "key", "secret", "description")))
+    }));
+    FreeStyleProject project = folder.createProject(FreeStyleProject.class, "job");
+
+    assertEquals(List.of("", "global"), values(descriptor.doFillCredentialsIdItems(null, "")));
+    assertEquals(Set.of("", "global", "folder"), Set.copyOf(values(descriptor.doFillCredentialsIdItems(project, ""))));
+  }
+
+  @Test
+  void testDoFillCredentialsIdItemsNeedsPermission() throws Exception {
+    SystemCredentialsProvider.getInstance().getCredentials().add(
+      new AWSCredentialsImpl(CredentialsScope.GLOBAL, "global", "key", "secret", "description"));
+    FreeStyleProject project = j.createFreeStyleProject();
+    j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+    j.jenkins.setAuthorizationStrategy(new MockAuthorizationStrategy().
+      grant(Jenkins.READ, Item.READ).everywhere().to("reader").
+      grant(Jenkins.READ, Item.READ, Item.CONFIGURE).everywhere().to("developer"));
+
+    try(ACLContext ignored = ACL.as2(User.getById("reader", true).impersonate2())) {
+      assertEquals(List.of("current"), values(descriptor.doFillCredentialsIdItems(project, "current")));
+      assertEquals(List.of("current"), values(descriptor.doFillCredentialsIdItems(null, "current")));
+    }
+    try(ACLContext ignored = ACL.as2(User.getById("developer", true).impersonate2())) {
+      assertTrue(values(descriptor.doFillCredentialsIdItems(project, "")).contains("global"));
+    }
   }
 
   @Test

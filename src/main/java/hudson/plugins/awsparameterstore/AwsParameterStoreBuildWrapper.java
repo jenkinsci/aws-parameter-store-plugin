@@ -23,7 +23,10 @@
   */
 package hudson.plugins.awsparameterstore;
 
-import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsHelper;
+import com.cloudbees.jenkins.plugins.awscredentials.AmazonWebServicesCredentials;
+import com.cloudbees.plugins.credentials.CredentialsMatchers;
+import com.cloudbees.plugins.credentials.CredentialsProvider;
+import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 
@@ -34,8 +37,12 @@ import hudson.Launcher;
 import hudson.Util;
 import hudson.console.ConsoleLogFilter;
 import hudson.model.AbstractProject;
+import hudson.model.Item;
+import hudson.model.Queue;
 import hudson.model.Run;
 import hudson.model.TaskListener;
+import hudson.model.queue.Tasks;
+import hudson.security.ACL;
 import hudson.tasks.BuildWrapperDescriptor;
 import hudson.util.ListBoxModel;
 
@@ -49,8 +56,10 @@ import java.util.WeakHashMap;
 import jenkins.model.Jenkins;
 import jenkins.tasks.SimpleBuildWrapper;
 
+import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
 import org.kohsuke.stapler.DataBoundSetter;
+import org.kohsuke.stapler.QueryParameter;
 
 import org.jenkinsci.Symbol;
 
@@ -231,7 +240,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
 
   @Override
   public void setUp(Context context, Run<?, ?> run, FilePath workspace, Launcher launcher, TaskListener listener, EnvVars initialEnvironment) throws IOException, InterruptedException {
-    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, regionName, listener, failOnError);
+    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, regionName, run, listener, failOnError);
     try {
       awsParameterStoreService.buildEnvVars(context, initialEnvironment, path, recursive, naming, namePrefixes);
     } finally {
@@ -268,11 +277,27 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
     }
 
     /**
-     * Returns a list of AWS credentials identifiers.
+     * Returns a list of the AWS credentials identifiers which are available to a job.
+     * @param item           the job, or <code>null</code> if there is none
+     * @param credentialsId  the current value
      * @return {@link ListBoxModel} populated with AWS credential identifiers
      */
-    public ListBoxModel doFillCredentialsIdItems() {
-      return AWSCredentialsHelper.doFillCredentialsIdItems(Jenkins.get());
+    public ListBoxModel doFillCredentialsIdItems(@AncestorInPath Item item, @QueryParameter String credentialsId) {
+      final StandardListBoxModel result = new StandardListBoxModel();
+      if(item == null
+          ? !Jenkins.get().hasPermission(Jenkins.ADMINISTER)
+          : !item.hasPermission(Item.EXTENDED_READ) && !item.hasPermission(CredentialsProvider.USE_ITEM)) {
+        return result.includeCurrentValue(credentialsId);
+      }
+      return result.
+               includeEmptyValue().
+               includeMatchingAs(
+                 item instanceof Queue.Task ? Tasks.getAuthenticationOf2((Queue.Task)item) : ACL.SYSTEM2,
+                 item,
+                 AmazonWebServicesCredentials.class,
+                 Collections.emptyList(),
+                 CredentialsMatchers.always()).
+               includeCurrentValue(credentialsId);
     }
 
     /**

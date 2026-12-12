@@ -24,10 +24,13 @@
 package hudson.plugins.awsparameterstore;
 
 import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsHelper;
+import com.cloudbees.jenkins.plugins.awscredentials.AmazonWebServicesCredentials;
+import com.cloudbees.plugins.credentials.CredentialsProvider;
 
 import hudson.AbortException;
 import hudson.ProxyConfiguration;
 import hudson.Util;
+import hudson.model.Run;
 import hudson.model.TaskListener;
 import hudson.util.Secret;
 
@@ -81,6 +84,7 @@ public class AwsParameterStoreService {
   private final String credentialsId;
   private final String regionName;
 
+  private final Run<?, ?> run;
   private final TaskListener listener;
   private final boolean failOnError;
 
@@ -93,13 +97,15 @@ public class AwsParameterStoreService {
    *
    * @param credentialsId  AWS credentials identifier
    * @param regionName     AWS region name
+   * @param run            build which uses the credentials
    * @param listener       where to report problems
    * @param failOnError    whether problems fail the build
    */
-  public AwsParameterStoreService(String credentialsId, String regionName, TaskListener listener, boolean failOnError) {
+  public AwsParameterStoreService(String credentialsId, String regionName, Run<?, ?> run, TaskListener listener, boolean failOnError) {
     this.credentialsId = credentialsId;
     final String region = Util.fixEmptyAndTrim(regionName);
     this.regionName = region == null ? DEFAULT_REGION : region;
+    this.run = run;
     this.listener = listener;
     this.failOnError = failOnError;
   }
@@ -110,8 +116,9 @@ public class AwsParameterStoreService {
    *
    * @param env execution environment variables
    * @return a new {@link SsmClient}
+   * @throws AbortException if the credentials are not found and <code>failOnError</code> is set
    */
-  SsmClient createClient(Map<String,String> env) {
+  SsmClient createClient(Map<String,String> env) throws AbortException {
     final ApacheHttpClient.Builder httpClientBuilder = ApacheHttpClient.builder();
     final ProxyConfiguration proxy = Jenkins.get().getProxy();
     if(proxy != null && Util.fixEmptyAndTrim(proxy.name) != null) {
@@ -144,10 +151,20 @@ public class AwsParameterStoreService {
    * @param env execution environment variables
    * @return AWS credentials provider for <code>credentialsId</code> or from
    * environment
+   * @throws AbortException if the credentials are not found and <code>failOnError</code> is set
    */
-  private AwsCredentialsProvider getAwsCredentialsProvider(Map<String,String> env) {
+  private AwsCredentialsProvider getAwsCredentialsProvider(Map<String,String> env) throws AbortException {
     if(Util.fixEmpty(credentialsId) != null) {
-      return AWSCredentialsHelper.getCredentials(credentialsId, Jenkins.get());
+      AmazonWebServicesCredentials credentials =
+        CredentialsProvider.findCredentialById(credentialsId, AmazonWebServicesCredentials.class, run);
+      if(credentials == null) {
+        // earlier versions only looked here, which also finds credentials with system scope
+        credentials = AWSCredentialsHelper.getCredentials(credentialsId, Jenkins.get());
+      }
+      if(credentials == null) {
+        report("Credentials \"" + credentialsId + "\" not found, using the default credentials provider chain", null);
+      }
+      return credentials;
     }
 
     return getEnvironmentCredentialsProvider(env);

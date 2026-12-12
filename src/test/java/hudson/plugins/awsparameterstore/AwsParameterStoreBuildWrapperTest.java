@@ -28,6 +28,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.cloudbees.hudson.plugins.folder.Folder;
+import com.cloudbees.hudson.plugins.folder.properties.FolderCredentialsProvider.FolderCredentialsProperty;
+import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsImpl;
+import com.cloudbees.plugins.credentials.Credentials;
+import com.cloudbees.plugins.credentials.CredentialsScope;
+import com.cloudbees.plugins.credentials.SystemCredentialsProvider;
+import com.cloudbees.plugins.credentials.domains.Domain;
+import com.cloudbees.plugins.credentials.domains.DomainCredentials;
 import com.sun.net.httpserver.HttpServer;
 
 import hudson.EnvVars;
@@ -47,6 +55,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+
+import jenkins.model.ModifiableTopLevelItemGroup;
 
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
@@ -268,6 +278,53 @@ class AwsParameterStoreBuildWrapperTest {
     ssm.respond(200, "{\"Parameters\":[]}");
     WorkflowRun empty = j.buildAndAssertStatus(Result.FAILURE, pipeline("echo 'body ran'", "failOnError: true"));
     j.assertLogContains("ERROR: AWS Parameter Store: No parameters found in region eu-west-1", empty);
+  }
+
+  /**
+   * Test that credentials are found in the job's folder first, then globally.
+   */
+  @Test
+  void testCredentials() throws Exception {
+    ssm.respond(200, SECRET_PARAMETERS);
+    List<Credentials> global = SystemCredentialsProvider.getInstance().getCredentials();
+    global.add(new AWSCredentialsImpl(CredentialsScope.GLOBAL, "both", "global-key", "secret", null));
+    global.add(new AWSCredentialsImpl(CredentialsScope.GLOBAL, "global", "global-key", "secret", null));
+    global.add(new AWSCredentialsImpl(CredentialsScope.SYSTEM, "system", "system-key", "secret", null));
+    Folder folder = j.createProject(Folder.class);
+    folder.addProperty(new FolderCredentialsProperty(new DomainCredentials[] {
+      new DomainCredentials(Domain.global(), List.of(
+        new AWSCredentialsImpl(CredentialsScope.GLOBAL, "both", "folder-key", "secret", null)))
+    }));
+
+    assertCredentials(folder, "both", "folder-key");
+    assertCredentials(folder, "global", "global-key");
+    assertCredentials(folder, "system", "system-key");
+    assertCredentials(j.jenkins, "both", "global-key");
+  }
+
+  private void assertCredentials(ModifiableTopLevelItemGroup parent, String credentialsId, String accessKeyId) throws Exception {
+    ssm.requests.clear();
+    j.buildAndAssertSuccess(credentialsPipeline(parent, credentialsId));
+    assertTrue(ssm.requests.get(0).contains("Credential=" + accessKeyId + "/"), ssm.requests.get(0));
+  }
+
+  @Test
+  void testCredentialsNotFound() throws Exception {
+    WorkflowRun run = j.buildAndAssertStatus(Result.FAILURE, credentialsPipeline(j.jenkins, "missing"));
+    j.assertLogContains("ERROR: AWS Parameter Store: Credentials \"missing\" not found", run);
+    assertTrue(ssm.requests.isEmpty());
+  }
+
+  private WorkflowJob credentialsPipeline(ModifiableTopLevelItemGroup parent, String credentialsId) throws Exception {
+    WorkflowJob job = (WorkflowJob)parent.createProject(
+      j.jenkins.getDescriptorByType(WorkflowJob.DescriptorImpl.class), "job-" + credentialsId, true);
+    job.setDefinition(new CpsFlowDefinition("""
+      node {
+        withAWSParameterStore(credentialsId: '%s', path: '/service', regionName: 'eu-west-1', failOnError: true) {
+        }
+      }
+      """.formatted(credentialsId), true));
+    return job;
   }
 
   private WorkflowJob pipeline(String body) throws Exception {
