@@ -24,6 +24,7 @@
 package hudson.plugins.awsparameterstore;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -36,6 +37,7 @@ import hudson.model.BuildListener;
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
 import hudson.model.ParametersDefinitionProperty;
+import hudson.model.Result;
 import hudson.model.StringParameterDefinition;
 
 import java.io.ByteArrayInputStream;
@@ -73,6 +75,8 @@ class AwsParameterStoreBuildWrapperTest {
     ]}
     """;
 
+  private static final String ACCESS_DENIED = "{\"__type\":\"AccessDeniedException\",\"message\":\"not authorized\"}";
+
   private JenkinsRule j;
   private SsmStub ssm;
 
@@ -109,6 +113,7 @@ class AwsParameterStoreBuildWrapperTest {
     wrapper.setRecursive(true);
     wrapper.setNaming("relative");
     wrapper.setNamePrefixes("prefix1,prefix2");
+    wrapper.setFailOnError(true);
     FreeStyleProject project = j.createFreeStyleProject();
     project.getBuildWrappersList().add(wrapper);
 
@@ -148,6 +153,7 @@ class AwsParameterStoreBuildWrapperTest {
     assertEquals(true, wrapper.getRecursive());
     assertEquals("absolute", wrapper.getNaming());
     assertEquals("prefix", wrapper.getNamePrefixes());
+    assertFalse(wrapper.isFailOnError());
   }
 
   /**
@@ -232,13 +238,49 @@ class AwsParameterStoreBuildWrapperTest {
     j.assertLogNotContains("s3cret-value", build);
   }
 
+  /**
+   * Test that by default problems are reported in the build log and the build continues.
+   */
+  @Test
+  void testProblemsAreReported() throws Exception {
+    ssm.respond(400, ACCESS_DENIED);
+    WorkflowRun denied = j.buildAndAssertSuccess(pipeline("echo 'body ran'"));
+    j.assertLogContains("WARNING: AWS Parameter Store: Cannot fetch parameters by path \"/service\": not authorized", denied);
+    j.assertLogNotContains("No parameters found", denied);
+    j.assertLogContains("body ran", denied);
+
+    ssm.respond(200, "{\"Parameters\":[]}");
+    WorkflowRun empty = j.buildAndAssertSuccess(pipeline("echo 'body ran'"));
+    j.assertLogContains("WARNING: AWS Parameter Store: No parameters found in region eu-west-1", empty);
+    j.assertLogContains("body ran", empty);
+  }
+
+  /**
+   * Test that problems fail the build if failOnError is set.
+   */
+  @Test
+  void testFailOnError() throws Exception {
+    ssm.respond(400, ACCESS_DENIED);
+    WorkflowRun denied = j.buildAndAssertStatus(Result.FAILURE, pipeline("echo 'body ran'", "failOnError: true"));
+    j.assertLogContains("ERROR: AWS Parameter Store: Cannot fetch parameters by path \"/service\": not authorized", denied);
+    j.assertLogNotContains("body ran", denied);
+
+    ssm.respond(200, "{\"Parameters\":[]}");
+    WorkflowRun empty = j.buildAndAssertStatus(Result.FAILURE, pipeline("echo 'body ran'", "failOnError: true"));
+    j.assertLogContains("ERROR: AWS Parameter Store: No parameters found in region eu-west-1", empty);
+  }
+
   private WorkflowJob pipeline(String body) throws Exception {
+    return pipeline(body, "failOnError: false");
+  }
+
+  private WorkflowJob pipeline(String body, String option) throws Exception {
     WorkflowJob job = j.createProject(WorkflowJob.class);
     job.setDefinition(new CpsFlowDefinition("""
       node {
         withEnv(['AWS_ACCESS_KEY_ID=test-key', 'AWS_SECRET_ACCESS_KEY=test-secret']) {
-          withAWSParameterStore(credentialsId: '', naming: 'relative', path: '/service', recursive: true, regionName: 'eu-west-1') {
-      """ + body + """
+          withAWSParameterStore(credentialsId: '', naming: 'relative', path: '/service', recursive: true, regionName: 'eu-west-1', %s) {
+      """.formatted(option) + body + """
           }
         }
       }

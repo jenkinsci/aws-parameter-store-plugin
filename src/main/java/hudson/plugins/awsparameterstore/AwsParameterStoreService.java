@@ -25,8 +25,10 @@ package hudson.plugins.awsparameterstore;
 
 import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsHelper;
 
+import hudson.AbortException;
 import hudson.ProxyConfiguration;
 import hudson.Util;
+import hudson.model.TaskListener;
 import hudson.util.Secret;
 
 import java.net.URI;
@@ -79,18 +81,27 @@ public class AwsParameterStoreService {
   private final String credentialsId;
   private final String regionName;
 
+  private final TaskListener listener;
+  private final boolean failOnError;
+
   private final List<String> secrets = new ArrayList<>();
+  private boolean parametersFound;
+  private boolean problemReported;
 
   /**
    * Creates a new {@link AwsParameterStoreService}.
    *
    * @param credentialsId  AWS credentials identifier
    * @param regionName     AWS region name
+   * @param listener       where to report problems
+   * @param failOnError    whether problems fail the build
    */
-  public AwsParameterStoreService(String credentialsId, String regionName) {
+  public AwsParameterStoreService(String credentialsId, String regionName, TaskListener listener, boolean failOnError) {
     this.credentialsId = credentialsId;
     final String region = Util.fixEmptyAndTrim(regionName);
     this.regionName = region == null ? DEFAULT_REGION : region;
+    this.listener = listener;
+    this.failOnError = failOnError;
   }
 
   /**
@@ -171,14 +182,18 @@ public class AwsParameterStoreService {
    * @param recursive     fetch all parameters within a hierarchy
    * @param naming        environment variable naming: basename, relative, absolute
    * @param namePrefixes  filter parameters by Name with beginsWith filter
+   * @throws AbortException if there is a problem and <code>failOnError</code> is set
    */
-  public void buildEnvVars(SimpleBuildWrapper.Context context, Map<String,String> env, String path, Boolean recursive, String naming, String namePrefixes)  {
+  public void buildEnvVars(SimpleBuildWrapper.Context context, Map<String,String> env, String path, Boolean recursive, String naming, String namePrefixes) throws AbortException {
     try(SsmClient client = createClient(env)) {
       if(Util.fixEmpty(path) == null) {
         buildEnvVarsWithParameters(context, client, naming, namePrefixes);
       } else {
         buildEnvVarsWithParametersByPath(context, client, path, recursive, naming);
       }
+    }
+    if(!parametersFound && !problemReported) {
+      report("No parameters found in region " + regionName, null);
     }
   }
 
@@ -190,7 +205,7 @@ public class AwsParameterStoreService {
    * @param naming        environment variable naming: basename, relative, absolute
    * @param namePrefixes  filter parameters by Name with beginsWith filter
    */
-  private void buildEnvVarsWithParameters(SimpleBuildWrapper.Context context, SsmClient client, String naming, String namePrefixes) {
+  private void buildEnvVarsWithParameters(SimpleBuildWrapper.Context context, SsmClient client, String naming, String namePrefixes) throws AbortException {
     final List<String> names = new ArrayList<>();
 
     try {
@@ -204,16 +219,16 @@ public class AwsParameterStoreService {
           names.add(metadata.name());
         }
       }
-    } catch(Exception e) {
-      LOGGER.log(Level.WARNING, "Cannot fetch parameters: " + e.getMessage(), e);
+    } catch(RuntimeException e) {
+      report("Cannot fetch parameters", e);
     }
 
     for(String name : names) {
       try {
         final GetParameterRequest getParameterRequest = GetParameterRequest.builder().name(name).withDecryption(true).build();
         addParameter(context, toEnvironmentVariable(name, null, naming), client.getParameter(getParameterRequest).parameter());
-      } catch(Exception e) {
-        LOGGER.log(Level.WARNING, "Cannot fetch parameter: \"" + name + "\"", e);
+      } catch(RuntimeException e) {
+        report("Cannot fetch parameter \"" + name + "\"", e);
       }
     }
   }
@@ -227,7 +242,7 @@ public class AwsParameterStoreService {
    * @param recursive     fetch all parameters within a hierarchy
    * @param naming        environment variable naming: basename, relative, absolute
    */
-  private void buildEnvVarsWithParametersByPath(SimpleBuildWrapper.Context context, SsmClient client, String path, Boolean recursive, String naming)  {
+  private void buildEnvVarsWithParametersByPath(SimpleBuildWrapper.Context context, SsmClient client, String path, Boolean recursive, String naming) throws AbortException {
     try {
       final GetParametersByPathRequest getParametersByPathRequest =
          GetParametersByPathRequest.builder().path(path).
@@ -238,21 +253,39 @@ public class AwsParameterStoreService {
         for(Parameter parameter : page.parameters()) {
           try {
             addParameter(context, toEnvironmentVariable(parameter.name(), path, naming), parameter);
-          } catch(Exception e) {
-            LOGGER.log(Level.WARNING, "Cannot add parameter to environment: " + e.getMessage(), e);
+          } catch(RuntimeException e) {
+            report("Cannot add parameter \"" + parameter.name() + "\" to environment", e);
           }
         }
       }
-    } catch(Exception e) {
-      LOGGER.log(Level.WARNING, "Cannot fetch parameters by path: " + e.getMessage(), e);
+    } catch(RuntimeException e) {
+      report("Cannot fetch parameters by path \"" + path + "\"", e);
     }
   }
 
   private void addParameter(SimpleBuildWrapper.Context context, String environmentVariable, Parameter parameter) {
+    parametersFound = true;
     if(parameter.type() == ParameterType.SECURE_STRING && parameter.value() != null) {
       secrets.add(parameter.value());
     }
     context.env(environmentVariable, parameter.value());
+  }
+
+  /**
+   * Reports a problem in the build log, or fails the build if <code>failOnError</code> is set.
+   *
+   * @param problem  description of the problem
+   * @param cause    cause of the problem, or <code>null</code>
+   * @throws AbortException if <code>failOnError</code> is set
+   */
+  private void report(String problem, RuntimeException cause) throws AbortException {
+    problemReported = true;
+    LOGGER.log(Level.WARNING, problem, cause);
+    final String message = "AWS Parameter Store: " + problem + (cause == null ? "" : ": " + cause.getMessage());
+    if(failOnError) {
+      throw new AbortException(message);
+    }
+    listener.getLogger().println("WARNING: " + message);
   }
 
   /**

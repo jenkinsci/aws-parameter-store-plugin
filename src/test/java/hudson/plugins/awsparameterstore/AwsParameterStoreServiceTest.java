@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import hudson.EnvVars;
+import hudson.model.TaskListener;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -265,10 +266,10 @@ class AwsParameterStoreServiceTest {
    */
   @ParameterizedTest
   @MethodSource("data")
-  void testBuildEnvVars(String[][] parameters, String path, Boolean recursive, String naming, String namePrefixes, String[][] expected, String credentialsId) {
+  void testBuildEnvVars(String[][] parameters, String path, Boolean recursive, String naming, String namePrefixes, String[][] expected, String credentialsId) throws Exception {
     SimpleBuildWrapper.Context context = new SimpleBuildWrapper.Context();
     FakeSsmClient client = new FakeSsmClient(parameters, credentialsId);
-    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, REGION_NAME) {
+    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, REGION_NAME, TaskListener.NULL, false) {
       @Override
       SsmClient createClient(Map<String,String> env) {
         return client;

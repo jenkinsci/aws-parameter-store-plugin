@@ -34,6 +34,7 @@ This has the following fields:
   * **Recursive** - whether to retrieve all parameters within a hierarchy
   * **Naming** - whether the environment variable should be **basename**, **relative** or **absolute**
   * **Name Prefixes** - Filter parameters by comma separated name prefixes
+  * **Fail On Error** - whether to fail the build if any parameter cannot be fetched, or none are found (by default a warning is written to the build log)
 
 ## Pipelines
 

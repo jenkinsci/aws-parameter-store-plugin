@@ -70,6 +70,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
   private Boolean recursive;
   private String naming;
   private String namePrefixes;
+  private boolean failOnError;
 
   /** Log filters by build, because concurrent builds of a freestyle job share this object. */
   private transient Map<Run<?, ?>, SecretMaskingFilter> filters;
@@ -210,9 +211,27 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
     this.namePrefixes = Util.fixEmptyAndTrim(namePrefixes);
   }
 
+  /**
+   * Gets fail on error flag.
+   * @return whether a problem fetching parameters fails the build
+   */
+  public boolean isFailOnError() {
+    return failOnError;
+  }
+
+  /**
+   * Sets the fail on error flag.
+   *
+   * @param failOnError  whether a problem fetching parameters fails the build
+   */
+  @DataBoundSetter
+  public void setFailOnError(boolean failOnError) {
+    this.failOnError = failOnError;
+  }
+
   @Override
   public void setUp(Context context, Run<?, ?> run, FilePath workspace, Launcher launcher, TaskListener listener, EnvVars initialEnvironment) throws IOException, InterruptedException {
-    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, regionName);
+    AwsParameterStoreService awsParameterStoreService = new AwsParameterStoreService(credentialsId, regionName, listener, failOnError);
     try {
       awsParameterStoreService.buildEnvVars(context, initialEnvironment, path, recursive, naming, namePrefixes);
     } finally {

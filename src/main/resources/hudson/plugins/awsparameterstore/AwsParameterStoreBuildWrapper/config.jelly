@@ -42,5 +42,8 @@
     <f:entry title="${%Name Prefixes}" field="namePrefixes" description="Comma separated name prefixes used to filter parameter by name">
       <f:textbox/>
     </f:entry>
+    <f:entry title="${%Fail On Error}" field="failOnError" description="Fail the build if parameters cannot be fetched">
+      <f:checkbox/>
+    </f:entry>
   </f:advanced>
 </j:jelly>
