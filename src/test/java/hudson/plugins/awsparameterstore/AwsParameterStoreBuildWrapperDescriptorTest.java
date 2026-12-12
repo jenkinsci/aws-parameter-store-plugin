@@ -23,125 +23,70 @@
   */
 package hudson.plugins.awsparameterstore;
 
-import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsHelper;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import jenkins.model.Jenkins;
+import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsImpl;
+import com.cloudbees.plugins.credentials.CredentialsScope;
+import com.cloudbees.plugins.credentials.SystemCredentialsProvider;
 
 import hudson.util.ListBoxModel;
 
-import org.junit.After;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
-import org.junit.runners.Parameterized.Parameter;
-import org.junit.runners.Parameterized.Parameters;
-import org.mockito.Mockito;
-import org.powermock.api.easymock.PowerMock;
-import org.powermock.api.easymock.annotation.Mock;
-import org.powermock.api.mockito.PowerMockito;
-import org.powermock.core.classloader.annotations.PowerMockIgnore;
-import org.powermock.core.classloader.annotations.PrepareForTest;
-import org.powermock.modules.junit4.PowerMockRunner;
-import org.powermock.modules.junit4.PowerMockRunnerDelegate;
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 /**
- * Run tests for {@link AwsParameterStoreService}.
+ * Tests for {@link AwsParameterStoreBuildWrapper.DescriptorImpl}.
  *
  * @author Rik Turnbull
  *
  */
-@RunWith(PowerMockRunner.class)
-@PrepareForTest({AwsParameterStoreBuildWrapper.DescriptorImpl.class, Jenkins.class, AWSCredentialsHelper.class})
-public class AwsParameterStoreBuildWrapperDescriptorTest {
+@WithJenkins
+class AwsParameterStoreBuildWrapperDescriptorTest {
 
-  /**
-   * Setups mock service classes.
-   */
-  @Before
-  public void setUp() {
-    mockAWSCredentialsHelper();
-    mockJenkins();
+  private AwsParameterStoreBuildWrapper.DescriptorImpl descriptor;
+
+  @BeforeEach
+  void setUp(JenkinsRule j) {
+    descriptor = j.jenkins.getDescriptorByType(AwsParameterStoreBuildWrapper.DescriptorImpl.class);
   }
 
-  /**
-   * Test constructor does not throw an Exception.
-   */
   @Test
-  public void testConstructor() {
-    try {
-      AwsParameterStoreBuildWrapper.DescriptorImpl descriptor = new AwsParameterStoreBuildWrapper.DescriptorImpl();
-    } catch(Exception e) {
-      Assert.fail("Unexpected exception: " + e.getMessage());
-    }
+  void testDoFillCredentialsIdItems() {
+    SystemCredentialsProvider.getInstance().getCredentials().add(
+      new AWSCredentialsImpl(CredentialsScope.GLOBAL, "aws-admin", "key", "secret", "description"));
+    assertTrue(values(descriptor.doFillCredentialsIdItems()).contains("aws-admin"));
   }
 
-  /**
-   * Test credential id drop-down is populated - well, is empty.
-   */
   @Test
-  public void testDoFillCredentialsIdItems() {
-    AwsParameterStoreBuildWrapper.DescriptorImpl descriptor = new AwsParameterStoreBuildWrapper.DescriptorImpl();
-    ListBoxModel credentials = descriptor.doFillCredentialsIdItems();
-    Assert.assertEquals("credentials", null, credentials);
+  void testDoFillRegionNameItems() {
+    List<String> regionNames = values(descriptor.doFillRegionNameItems());
+    assertTrue(regionNames.contains("us-east-1"));
+    assertTrue(regionNames.contains("eu-west-1"));
+    assertFalse(regionNames.contains("aws-global"));
   }
 
-  /**
-   * Test region names drop-down is populated with region names.
-   */
   @Test
-  public void testDoFillRegionNameItems() {
-    AwsParameterStoreBuildWrapper.DescriptorImpl descriptor = new AwsParameterStoreBuildWrapper.DescriptorImpl();
-    ListBoxModel regionNames  = descriptor.doFillRegionNameItems();
-    Assert.assertTrue("regionNames", regionNames.size() > 2);
+  void testDoFillNamingItems() {
+    assertEquals(4, descriptor.doFillNamingItems().size());
   }
 
-  /**
-   * Test naming drop-down is populated with naming types.
-   */
   @Test
-  public void testDoFillNamingItems() {
-    AwsParameterStoreBuildWrapper.DescriptorImpl descriptor = new AwsParameterStoreBuildWrapper.DescriptorImpl();
-    ListBoxModel namingItems  = descriptor.doFillNamingItems();
-    Assert.assertTrue("namingItems", namingItems.size() == 4);
+  void testGetDisplayName() {
+    assertEquals("With AWS Parameter Store", descriptor.getDisplayName());
   }
 
-  /**
-   * Test the display name is set correctly.
-   */
   @Test
-  public void testGetDisplayName() {
-    AwsParameterStoreBuildWrapper.DescriptorImpl descriptor = new AwsParameterStoreBuildWrapper.DescriptorImpl();
-    Assert.assertEquals("displayName", "With AWS Parameter Store", descriptor.getDisplayName());
+  void testIsApplicable() {
+    assertTrue(descriptor.isApplicable(null));
   }
 
-  /**
-   * Test the applicable flag is set correctly.
-   */
-  @Test
-  public void testIsApplicable() {
-    AwsParameterStoreBuildWrapper.DescriptorImpl descriptor = new AwsParameterStoreBuildWrapper.DescriptorImpl();
-    Assert.assertEquals("isApplicable", true, descriptor.isApplicable(null));
-  }
-
-  /**
-   * Mocks the credential helper which requires a running Jenkins instance.
-   */
-  private void mockAWSCredentialsHelper() {
-    AWSCredentialsHelper awsCredentialsHelper = PowerMockito.mock(AWSCredentialsHelper.class);
-    PowerMockito.mockStatic(AWSCredentialsHelper.class);
-    PowerMockito.when(AWSCredentialsHelper.getCredentials(Mockito.any(String.class), Mockito.any(hudson.model.ItemGroup.class))).thenReturn(null);
-  }
-
-  /**
-   * Mocks the static <code>getInstance()</code> and <code>getActiveInstance</code> methods
-   * of the <code>Jenkins</code> class.
-   */
-  private void mockJenkins() {
-    Jenkins jenkins = PowerMockito.mock(Jenkins.class);
-    PowerMockito.mockStatic(Jenkins.class);
-    PowerMockito.when(Jenkins.getInstance()).thenReturn(jenkins);
-    PowerMockito.when(Jenkins.getActiveInstance()).thenReturn(jenkins);
+  private static List<String> values(ListBoxModel items) {
+    return items.stream().map(item -> item.value).toList();
   }
 }

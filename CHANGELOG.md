@@ -1,3 +1,9 @@
+## Unreleased
+
+  * Require Jenkins 2.568.3 and Java 21
+  * Migrate to AWS SDK for Java 2.x
+  * Remove use of Commons Lang 2, which was removed from Jenkins 2.579
+
 ## 1.2.2 (2020-01-05)
 
   * Use HTTPS URLs in pom (@daniel-beck)

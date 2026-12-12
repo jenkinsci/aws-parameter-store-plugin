@@ -23,9 +23,6 @@
   */
 package hudson.plugins.awsparameterstore;
 
-import com.amazonaws.regions.Region;
-import com.amazonaws.regions.RegionUtils;
-
 import com.cloudbees.jenkins.plugins.awscredentials.AWSCredentialsHelper;
 
 import hudson.EnvVars;
@@ -43,18 +40,16 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 import jenkins.model.Jenkins;
 import jenkins.tasks.SimpleBuildWrapper;
-
-import org.apache.commons.lang.StringUtils;
 
 import org.kohsuke.stapler.DataBoundConstructor;
 import org.kohsuke.stapler.DataBoundSetter;
 
 import org.jenkinsci.Symbol;
+
+import software.amazon.awssdk.regions.Region;
 
 /**
  * A Jenkins {@link hudson.tasks.BuildWrapper} for AWS Parameter Store.
@@ -64,16 +59,12 @@ import org.jenkinsci.Symbol;
  */
 public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
 
-  private static final Logger LOGGER = Logger.getLogger(AwsParameterStoreBuildWrapper.class.getName());
-
   private String credentialsId;
   private String regionName;
   private String path;
   private Boolean recursive;
   private String naming;
   private String namePrefixes;
-
-  private transient AwsParameterStoreService parameterStoreService;
 
   /**
    * Creates a new {@link AwsParameterStoreBuildWrapper}.
@@ -118,7 +109,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
    */
   @DataBoundSetter
   public void setCredentialsId(String credentialsId) {
-    this.credentialsId = StringUtils.stripToNull(credentialsId);
+    this.credentialsId = Util.fixEmptyAndTrim(credentialsId);
   }
 
   /**
@@ -154,7 +145,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
    */
   @DataBoundSetter
   public void setPath(String path) {
-    this.path = StringUtils.stripToNull(path);
+    this.path = Util.fixEmptyAndTrim(path);
   }
 
   /**
@@ -208,7 +199,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
    */
   @DataBoundSetter
   public void setNamePrefixes(String namePrefixes) {
-    this.namePrefixes = StringUtils.stripToNull(namePrefixes);
+    this.namePrefixes = Util.fixEmptyAndTrim(namePrefixes);
   }
 
   @Override
@@ -235,7 +226,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
      * @return {@link ListBoxModel} populated with AWS credential identifiers
      */
     public ListBoxModel doFillCredentialsIdItems() {
-      return AWSCredentialsHelper.doFillCredentialsIdItems(Jenkins.getActiveInstance());
+      return AWSCredentialsHelper.doFillCredentialsIdItems(Jenkins.get());
     }
 
     /**
@@ -244,13 +235,15 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
      */
     public ListBoxModel doFillRegionNameItems() {
       final ListBoxModel options = new ListBoxModel();
-      final List<String> regionNames = new ArrayList<String>();
-      final List<Region> regions = RegionUtils.getRegions();
-      for(Region region : regions) {
-        regionNames.add(region.getName());
+      final List<String> regionNames = new ArrayList<>();
+      for(Region region : Region.regions()) {
+        // skip pseudo regions such as "aws-global", which have no SSM endpoint
+        if(!region.isGlobalRegion()) {
+          regionNames.add(region.id());
+        }
       }
       Collections.sort(regionNames);
-      options.add("- select -", null);
+      options.add("- select -", "");
       for(String regionName : regionNames) {
         options.add(regionName);
       }
@@ -263,7 +256,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
      */
     public ListBoxModel doFillNamingItems() {
       final ListBoxModel options = new ListBoxModel();
-      options.add("- select -", null);
+      options.add("- select -", "");
       options.add(AwsParameterStoreService.NAMING_BASENAME);
       options.add(AwsParameterStoreService.NAMING_RELATIVE);
       options.add(AwsParameterStoreService.NAMING_ABSOLUTE);
@@ -271,7 +264,7 @@ public class AwsParameterStoreBuildWrapper extends SimpleBuildWrapper {
     }
 
     @Override
-    public boolean isApplicable(AbstractProject item) {
+    public boolean isApplicable(AbstractProject<?, ?> item) {
       return true;
     }
   }
